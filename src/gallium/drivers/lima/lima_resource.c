@@ -92,7 +92,9 @@ lima_resource_create_scanout(struct pipe_screen *pscreen,
 
    res->modifier_constant = true;
 
+#ifndef LIMA_D3DKMT
    close(handle.handle);
+#endif
    if (!res->bo) {
       renderonly_scanout_destroy(scanout, screen->ro);
       FREE(res);

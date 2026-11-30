@@ -25,6 +25,17 @@
 #ifndef H_LIMA_FENCE
 #define H_LIMA_FENCE
 
+#ifdef LIMA_D3DKMT
+#include "winsys/lima/d3dkmt/lima_d3dkmt_public.h"
+#define lima_sync_close lima_d3dkmt_sync_close
+#define lima_sync_dup lima_d3dkmt_sync_dup
+#else
+#include <unistd.h>
+#include "util/os_file.h"
+#define lima_sync_close close
+#define lima_sync_dup os_dupfd_cloexec
+#endif
+
 struct pipe_fence_handle;
 struct lima_context;
 struct lima_screen;

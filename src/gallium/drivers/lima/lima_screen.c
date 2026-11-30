@@ -39,6 +39,9 @@
 #include "lima_program.h"
 #include "lima_bo.h"
 #include "lima_fence.h"
+#ifdef LIMA_D3DKMT
+#include "winsys/lima/d3dkmt/lima_d3dkmt_public.h"
+#endif
 #include "lima_format.h"
 #include "lima_disk_cache.h"
 #include "ir/lima_ir.h"
@@ -67,6 +70,9 @@ lima_screen_destroy(struct pipe_screen *pscreen)
    lima_bo_table_fini(screen);
    disk_cache_destroy(screen->disk_cache);
    lima_resource_screen_destroy(screen);
+#ifdef LIMA_D3DKMT
+   lima_d3dkmt_close(screen->fd);
+#endif
    ralloc_free(screen);
 }
 

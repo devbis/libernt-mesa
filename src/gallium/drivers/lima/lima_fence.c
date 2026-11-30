@@ -47,7 +47,7 @@ lima_create_fence_fd(struct pipe_context *pctx,
                      int fd, enum pipe_fd_type type)
 {
    assert(type == PIPE_FD_TYPE_NATIVE_SYNC);
-   *fence = lima_fence_create(os_dupfd_cloexec(fd));
+   *fence = lima_fence_create(lima_sync_dup(fd));
 }
 
 static void
@@ -86,14 +86,14 @@ static int
 lima_fence_get_fd(struct pipe_screen *pscreen,
                   struct pipe_fence_handle *fence)
 {
-   return os_dupfd_cloexec(fence->fd);
+   return lima_sync_dup(fence->fd);
 }
 
 static void
 lima_fence_destroy(struct pipe_fence_handle *fence)
 {
    if (fence->fd >= 0)
-      close(fence->fd);
+      lima_sync_close(fence->fd);
    FREE(fence);
 }
 

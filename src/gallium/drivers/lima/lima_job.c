@@ -260,7 +260,7 @@ lima_job_start(struct lima_job *job, int pipe, void *frame, uint32_t size)
          return false;
 
       req.in_sync[0] = ctx->in_sync[pipe];
-      close(ctx->in_sync_fd);
+      lima_sync_close(ctx->in_sync_fd);
       ctx->in_sync_fd = -1;
    }
 
@@ -697,12 +697,19 @@ lima_update_pp_stream(struct lima_job *job)
    struct lima_context *ctx = job->ctx;
    struct lima_screen *screen = lima_screen(ctx->base.screen);
    struct lima_damage_region *damage = lima_job_get_damage(job);
+#ifdef LIMA_D3DKMT
+   /* The Mali-450 miniport does not program the DLBU, so every job needs a PP stream. */
+   (void)damage;
+   (void)screen;
+   lima_update_damage_pp_stream(job);
+#else
    if ((screen->gpu_type == DRM_LIMA_PARAM_GPU_ID_MALI400) ||
        (damage && damage->region) || !lima_damage_fullscreen(job))
       lima_update_damage_pp_stream(job);
    else
       /* Mali450 doesn't need full PP stream */
       ctx->pp_stream.map = NULL;
+#endif
 }
 
 static void
@@ -1152,5 +1159,5 @@ void lima_job_fini(struct lima_context *ctx)
    }
 
    if (ctx->in_sync_fd >= 0)
-      close(ctx->in_sync_fd);
+      lima_sync_close(ctx->in_sync_fd);
 }
