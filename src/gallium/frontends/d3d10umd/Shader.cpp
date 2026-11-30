@@ -109,7 +109,7 @@ CreateEmptyShader(Device *pDevice,
       handle = pipe->create_vs_state(pipe, &state);
       break;
    case MESA_SHADER_GEOMETRY:
-      handle = pipe->create_gs_state(pipe, &state);
+      handle = pipe->create_gs_state ? pipe->create_gs_state(pipe, &state) : NULL;
       break;
    default:
       handle = NULL;
@@ -153,7 +153,8 @@ DeleteEmptyShader(Device *pDevice,
       pipe->delete_vs_state(pipe, handle);
       break;
    case MESA_SHADER_GEOMETRY:
-      pipe->delete_gs_state(pipe, handle);
+      if (pipe->delete_gs_state)
+         pipe->delete_gs_state(pipe, handle);
       break;
    default:
       assert(0);
@@ -401,7 +402,8 @@ DestroyShader(D3D10DDI_HDEVICE hDevice,   // IN
          pipe->delete_vs_state(pipe, pShader->handle);
          break;
       case MESA_SHADER_GEOMETRY:
-         pipe->delete_gs_state(pipe, pShader->handle);
+         if (pipe->delete_gs_state)
+            pipe->delete_gs_state(pipe, pShader->handle);
          break;
       case MESA_SHADER_TESS_CTRL:
          if (pipe->delete_tcs_state)
@@ -839,6 +841,11 @@ CreateGeometryShaderStreams(
       pShaderCode, pShader->output_mapping, &pShader->resources,
       UseLegacyTextureOpcodes(pDevice, MESA_SHADER_GEOMETRY));
 
+   if (!pipe->create_gs_state) {
+      pShader->handle = NULL;
+      SetError(hDevice, DXGI_DDI_ERR_UNSUPPORTED);
+      return;
+   }
    pShader->handle = pipe->create_gs_state(pipe, &pShader->state);
 }
 
@@ -865,23 +872,23 @@ GsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
    void *state = CastPipeShader(hShader);
    Shader *pShader = CastShader(hShader);
 
-   assert(pipe->bind_gs_state);
-
    const bool has_code = pShader && (pShader->state.tokens != NULL || pShader->is_nir);
    pDevice->gs_bound = has_code;
-   pDevice->bound_gs = pDevice->gs_bound ? pShader : NULL;
+   pDevice->bound_gs = pDevice->gs_bound && pipe->bind_gs_state ? pShader : NULL;
    pDevice->sampler_views_dirty[MESA_SHADER_GEOMETRY] = true;
    pDevice->uavs_dirty[MESA_SHADER_GEOMETRY] = true;
    if (pShader && !has_code) {
       pDevice->bound_empty_gs = pShader;
-      pipe->bind_gs_state(pipe, NULL);
+      if (pipe->bind_gs_state)
+         pipe->bind_gs_state(pipe, NULL);
    } else {
       if (pDevice->bound_empty_gs) {
          pipe->bind_vs_state(pipe, pDevice->bound_vs && pDevice->bound_vs->handle ?
                                    pDevice->bound_vs->handle : pDevice->empty_vs);
       }
       pDevice->bound_empty_gs = NULL;
-      pipe->bind_gs_state(pipe, state);
+      if (pipe->bind_gs_state)
+         pipe->bind_gs_state(pipe, state);
    }
 }
 
@@ -1112,10 +1119,14 @@ CreateGeometryShaderWithStreamOutputStrides(
       pShader->handle = ShaderCreatePipeStateFromNIR(
          pDevice, pShader, &pShader->state.stream_output, 0, 0);
 #endif
-   } else if (pShader->state.tokens)
-      pShader->handle = pipe->create_gs_state(pipe, &pShader->state);
-   else
+   } else if (pShader->state.tokens && !pipe->create_gs_state) {
       pShader->handle = NULL;
+      SetError(hDevice, DXGI_DDI_ERR_UNSUPPORTED);
+   } else if (pShader->state.tokens) {
+      pShader->handle = pipe->create_gs_state(pipe, &pShader->state);
+   } else {
+      pShader->handle = NULL;
+   }
 }
 
 
