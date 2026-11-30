@@ -49,7 +49,7 @@
 #include "lima_blit.h"
 #include "lima_pack.h"
 
-#define VOID2U64(x) ((uint64_t)(unsigned long)(x))
+#define VOID2U64(x) ((uint64_t)(uintptr_t)(x))
 
 static void
 lima_get_fb_info(struct lima_job *job)
