@@ -674,6 +674,20 @@ ioctl_ctx(struct lima_d3dkmt_device *device, uint32_t *id, bool create)
 }
 
 static int
+syncobj_seq(struct lima_d3dkmt_device *device, uint32_t handle, uint64_t *seq)
+{
+   int result = -ENOENT;
+
+   mtx_lock(&device->lock);
+   if (handle && handle <= LIMA_D3DKMT_MAX_SYNCOBJ && device->syncobjs[handle - 1].used) {
+      *seq = device->syncobjs[handle - 1].seq;
+      result = 0;
+   }
+   mtx_unlock(&device->lock);
+   return result;
+}
+
+static int
 submit_locked(struct lima_d3dkmt_device *device, const struct drm_lima_gem_submit *req,
               const struct drm_lima_gem_submit_bo *bos, const void *frame)
 {
@@ -772,7 +786,18 @@ ioctl_gem_submit(struct lima_d3dkmt_device *device, const struct drm_lima_gem_su
       return EINVAL;
    if (req->nr_bos > M450PACK_MAX_MAPPINGS || (req->nr_bos && !req->bos))
       return ENOSPC;
-   /* TODO: in_sync needs no wait while one in-order queue serves every context; revisit with a second device. */
+
+   for (unsigned i = 0; i < (unsigned)(sizeof(req->in_sync) / sizeof(req->in_sync[0])); i++) {
+      uint64_t seq;
+
+      if (!req->in_sync[i])
+         continue;
+      error = syncobj_seq(device, req->in_sync[i], &seq);
+      if (!error)
+         error = device_wait_seq(device, seq, INT64_MAX);
+      if (error)
+         return -error;
+   }
 
    memcpy(&frame, (const void *)(uintptr_t)req->frame, frame_size);
    if (req->nr_bos)
@@ -865,20 +890,6 @@ lima_d3dkmt_syncobj_destroy(int fd, uint32_t handle)
    mtx_lock(&device->lock);
    if (handle && handle <= LIMA_D3DKMT_MAX_SYNCOBJ && device->syncobjs[handle - 1].used) {
       memset(&device->syncobjs[handle - 1], 0, sizeof(device->syncobjs[0]));
-      result = 0;
-   }
-   mtx_unlock(&device->lock);
-   return result;
-}
-
-static int
-syncobj_seq(struct lima_d3dkmt_device *device, uint32_t handle, uint64_t *seq)
-{
-   int result = -ENOENT;
-
-   mtx_lock(&device->lock);
-   if (handle && handle <= LIMA_D3DKMT_MAX_SYNCOBJ && device->syncobjs[handle - 1].used) {
-      *seq = device->syncobjs[handle - 1].seq;
       result = 0;
    }
    mtx_unlock(&device->lock);
