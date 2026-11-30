@@ -343,6 +343,12 @@ panfrost_bo_munmap(struct panfrost_bo *bo)
    if (!bo->ptr.cpu)
       return;
 
+   if (bo->kmod_bo->dev->ops->bo_munmap) {
+      bo->kmod_bo->dev->ops->bo_munmap(bo->kmod_bo, (void *)(uintptr_t)bo->ptr.cpu);
+      bo->ptr.cpu = NULL;
+      return;
+   }
+
    if (os_munmap((void *)(uintptr_t)bo->ptr.cpu, panfrost_bo_size(bo))) {
       mesa_loge("munmap failed: %s", strerror(errno));
       abort();

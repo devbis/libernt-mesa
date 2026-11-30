@@ -153,6 +153,22 @@ pan_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
    struct pan_kmod_bo *bo = NULL;
    struct pan_kmod_bo **slot;
 
+   if (dev->ops->bo_import_share) {
+      simple_mtx_lock(&dev->handle_to_bo.lock);
+      bo = dev->ops->bo_import_share(dev, (uint32_t)fd);
+      if (bo) {
+         slot = util_sparse_array_get(&dev->handle_to_bo.array, bo->handle);
+         if (slot) {
+            *slot = bo;
+         } else {
+            dev->ops->bo_free(bo);
+            bo = NULL;
+         }
+      }
+      simple_mtx_unlock(&dev->handle_to_bo.lock);
+      return bo;
+   }
+
    simple_mtx_lock(&dev->handle_to_bo.lock);
 
    uint32_t handle;
