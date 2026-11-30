@@ -33,10 +33,13 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
 {
    dev->memctx = memctx;
 
-   dev->kmod.dev = pan_kmod_dev_create(fd, PAN_KMOD_DEV_FLAG_OWNS_FD, NULL);
+   /* A backend without a DRM fd hands in its device before the open. */
    if (!dev->kmod.dev) {
-      close(fd);
-      return -1;
+      dev->kmod.dev = pan_kmod_dev_create(fd, PAN_KMOD_DEV_FLAG_OWNS_FD, NULL);
+      if (!dev->kmod.dev) {
+         close(fd);
+         return -1;
+      }
    }
 
    dev->arch = pan_arch(dev->kmod.dev->props.gpu_id);
