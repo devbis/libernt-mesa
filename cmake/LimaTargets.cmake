@@ -113,6 +113,10 @@ target_include_directories(limawinsys PRIVATE
 target_link_libraries(lima PUBLIC lima_pan_shared limawinsys)
 add_dependencies(lima mesa_generated)
 target_compile_definitions(mesa_gallium PRIVATE GALLIUM_LIMA)
+if(NOT MESA_PANFROST)
+    # lima_resource.c calls two renderonly helpers that only Panfrost's build links; the D3DKMT screen has none.
+    target_sources(mesa_gallium PRIVATE "${PROJECT_SOURCE_DIR}/cmake/lima/lima_renderonly_stubs.c")
+endif()
 target_link_libraries(mesa_gallium PRIVATE
     lima
     "${MESA_LIBERNT_BUILD_DIR}/sdk/lib/m450kmt/libm450kmt.a")
