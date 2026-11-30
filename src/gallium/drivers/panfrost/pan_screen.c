@@ -1004,17 +1004,23 @@ get_core_mask(const struct panfrost_device *dev,
    return 0;
 }
 
-struct pipe_screen *
-panfrost_create_screen(int fd, const struct pipe_screen_config *config,
-                       struct renderonly *ro)
+static struct pipe_screen *
+panfrost_create_screen_common(int fd, struct pan_kmod_dev *kmod_dev,
+                              const struct pipe_screen_config *config,
+                              struct renderonly *ro)
 {
    /* Create the screen */
    struct panfrost_screen *screen = rzalloc(NULL, struct panfrost_screen);
 
-   if (!screen)
+   if (!screen) {
+      if (kmod_dev)
+         pan_kmod_dev_destroy(kmod_dev);
       return NULL;
+   }
 
    struct panfrost_device *dev = pan_device(&screen->base);
+
+   dev->kmod.dev = kmod_dev;
 
    driParseConfigFiles(config->options, config->options_info,
                        &(driConfigFileParseParams) { .driverName = "panfrost" });
@@ -1183,4 +1189,18 @@ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
 #endif
 
    return &screen->base;
+}
+
+struct pipe_screen *
+panfrost_create_screen(int fd, const struct pipe_screen_config *config,
+                       struct renderonly *ro)
+{
+   return panfrost_create_screen_common(fd, NULL, config, ro);
+}
+
+struct pipe_screen *
+panfrost_create_screen_kmod(struct pan_kmod_dev *kmod_dev,
+                            const struct pipe_screen_config *config)
+{
+   return panfrost_create_screen_common(-1, kmod_dev, config, NULL);
 }

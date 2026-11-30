@@ -1,0 +1,7 @@
+; PROJECT:     LiberNT Mali-G31 user-mode support
+; LICENSE:     GPL-3.0-or-later
+
+EXPORTS
+OpenAdapter10
+OpenAdapter10_2
+MesaControlPresentationTraceROS

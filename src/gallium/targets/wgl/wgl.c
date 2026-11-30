@@ -80,6 +80,9 @@
 #ifdef GALLIUM_CROCUS
 #include "crocus/d3dkmt/crocus_d3dkmt_public.h"
 #endif
+#ifdef GALLIUM_PANFROST
+#include "panfrost/d3dkmt/panfrost_d3dkmt_public.h"
+#endif
 
 static struct stw_winsys stw_winsys;
 
@@ -100,6 +103,9 @@ static bool use_v3d = false;
 #endif
 #ifdef GALLIUM_CROCUS
 static bool use_crocus = false;
+#endif
+#ifdef GALLIUM_PANFROST
+static bool use_panfrost = false;
 #endif
 
 static const char *created_driver_name = NULL;
@@ -256,6 +262,13 @@ wgl_screen_create_by_name(HDC hDC, const char* driver, struct sw_winsys *winsys)
          use_crocus = true;
    }
 #endif
+#ifdef GALLIUM_PANFROST
+   if (strcmp(driver, "panfrost") == 0) {
+      screen = panfrost_d3dkmt_screen_create(NULL);
+      if (screen)
+         use_panfrost = true;
+   }
+#endif
 
    return screen;
 }
@@ -280,6 +293,9 @@ wgl_screen_create(HDC hDC)
 #endif
 #ifdef GALLIUM_CROCUS
       sw_only ? "" : "crocus",
+#endif
+#ifdef GALLIUM_PANFROST
+      sw_only ? "" : "panfrost",
 #endif
 #ifdef GALLIUM_D3D12
       sw_only ? "" : "d3d12",
@@ -308,6 +324,10 @@ wgl_screen_create(HDC hDC)
 #endif
 #ifdef GALLIUM_CROCUS
          if (use_crocus)
+            winsys->destroy(winsys);
+#endif
+#ifdef GALLIUM_PANFROST
+         if (use_panfrost)
             winsys->destroy(winsys);
 #endif
 #ifdef GALLIUM_V3D
@@ -391,6 +411,14 @@ wgl_present(struct pipe_screen *screen,
       return;
    }
 #endif
+
+#ifdef GALLIUM_PANFROST
+   if (use_panfrost) {
+      panfrost_d3dkmt_present(ctx, res, hDC);
+      return;
+   }
+#endif
+
 }
 
 

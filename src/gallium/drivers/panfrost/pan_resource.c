@@ -422,7 +422,7 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
       return NULL;
    }
 
-   int ret = panfrost_resource_import_bo(rsc, dev, whandle->handle);
+   int ret = panfrost_resource_import_bo(rsc, dev, (int)(intptr_t)whandle->handle);
    /* Sometimes an import can fail e.g. on an invalid buffer fd, out of
     * memory space to mmap it etc.
     */
@@ -490,14 +490,14 @@ panfrost_resource_get_handle(struct pipe_screen *pscreen,
    if (handle->type == WINSYS_HANDLE_TYPE_KMS && dev->ro) {
       return renderonly_get_handle(scanout, handle);
    } else if (handle->type == WINSYS_HANDLE_TYPE_KMS) {
-      handle->handle = panfrost_bo_handle(rsrc->bo);
+      handle->handle = (void *)(uintptr_t)panfrost_bo_handle(rsrc->bo);
    } else if (handle->type == WINSYS_HANDLE_TYPE_FD) {
       int fd = panfrost_bo_export(rsrc->bo);
 
       if (fd < 0)
          return false;
 
-      handle->handle = fd;
+      handle->handle = (void *)(intptr_t)fd;
    } else {
       /* Other handle types not supported */
       return false;
@@ -1150,8 +1150,8 @@ panfrost_resource_create_with_modifier(struct pipe_screen *screen,
          return NULL;
       }
       assert(handle.type == WINSYS_HANDLE_TYPE_FD);
-      int ret = panfrost_resource_import_bo(so, dev, handle.handle);
-      close(handle.handle);
+      int ret = panfrost_resource_import_bo(so, dev, (int)(intptr_t)handle.handle);
+      close((int)(intptr_t)handle.handle);
 
       if (ret) {
          panfrost_resource_destroy(screen, &so->base);
