@@ -283,7 +283,7 @@ d3d10_get_present_context(struct pipe_screen *screen)
    return panfrost_d3dkmt_present_context(screen);
 }
 
-/* TODO: Panfrost has no geometry shader or cube map array support on Bifrost; 10.0 is claimed unverified. */
+/* TODO: 10.0 requires geometry shaders, which Panfrost lacks; the DDI has no lower level, so GS creation reports unsupported and draws with a GS bound are skipped. */
 UINT
 d3d10_get_pipeline_support_caps(void)
 {

@@ -336,6 +336,10 @@ DrawSkipped(Device *pDevice)
       LOG_UNSUPPORTED(true);
       return true;
    }
+   if (pDevice->gs_bound && !pDevice->pipe->bind_gs_state) {
+      LOG_UNSUPPORTED(true);
+      return true;
+   }
    return pDevice->predicate_emulated && !CheckPredicate(pDevice);
 }
 
