@@ -191,6 +191,12 @@ err:
 void
 lima_disk_cache_init(struct lima_screen *screen)
 {
+#ifdef LIMA_D3DKMT
+   /* No ELF build id on Windows; the shader cache stays disabled. */
+   screen->disk_cache = NULL;
+   return;
+#endif
+#ifndef LIMA_D3DKMT
    const struct build_id_note *note =
       build_id_find_nhdr_for_addr(lima_disk_cache_init);
    assert(note && build_id_length(note) == BUILD_ID_EXPECTED_HASH_LENGTH); /* sha1 */
@@ -202,4 +208,5 @@ lima_disk_cache_init(struct lima_screen *screen)
    _mesa_sha1_format(timestamp, id_sha1);
 
    screen->disk_cache = disk_cache_create(screen->base.get_name(&screen->base), timestamp, 0);
+#endif
 }

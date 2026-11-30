@@ -38,6 +38,9 @@
 
 #include "lima_screen.h"
 #include "lima_bo.h"
+#ifdef LIMA_D3DKMT
+#include "winsys/lima/d3dkmt/lima_d3dkmt_public.h"
+#endif
 #include "lima_util.h"
 
 bool lima_bo_table_init(struct lima_screen *screen)
@@ -341,10 +344,14 @@ void lima_bo_unreference(struct lima_bo *bo)
 void *lima_bo_map(struct lima_bo *bo)
 {
    if (!bo->map) {
+#ifdef LIMA_D3DKMT
+      bo->map = lima_d3dkmt_bo_map(bo->screen->fd, bo->handle);
+#else
       bo->map = os_mmap(0, bo->size, PROT_READ | PROT_WRITE,
                         MAP_SHARED, bo->screen->fd, bo->offset);
       if (bo->map == MAP_FAILED)
           bo->map = NULL;
+#endif
    }
 
    return bo->map;
@@ -353,7 +360,11 @@ void *lima_bo_map(struct lima_bo *bo)
 void lima_bo_unmap(struct lima_bo *bo)
 {
    if (bo->map) {
+#ifdef LIMA_D3DKMT
+      lima_d3dkmt_bo_unmap(bo->screen->fd, bo->handle);
+#else
       os_munmap(bo->map, bo->size);
+#endif
       bo->map = NULL;
    }
 }
@@ -382,7 +393,11 @@ bool lima_bo_export(struct lima_bo *bo, struct winsys_handle *handle)
                              (void *)(uintptr_t)bo->flink_name, bo);
          mtx_unlock(&screen->bo_table_lock);
       }
+#ifdef LIMA_D3DKMT
+      handle->handle = (HANDLE)(uintptr_t)bo->flink_name;
+#else
       handle->handle = bo->flink_name;
+#endif
       return true;
 
    case WINSYS_HANDLE_TYPE_KMS:
@@ -391,7 +406,11 @@ bool lima_bo_export(struct lima_bo *bo, struct winsys_handle *handle)
                           (void *)(uintptr_t)bo->handle, bo);
       mtx_unlock(&screen->bo_table_lock);
 
+#ifdef LIMA_D3DKMT
+      handle->handle = (HANDLE)(uintptr_t)bo->handle;
+#else
       handle->handle = bo->handle;
+#endif
       return true;
 
    case WINSYS_HANDLE_TYPE_FD:
@@ -416,7 +435,11 @@ struct lima_bo *lima_bo_import(struct lima_screen *screen,
    struct lima_bo *bo = NULL;
    struct drm_gem_open req = {0};
    uint32_t dma_buf_size = 0;
+#ifdef LIMA_D3DKMT
+   unsigned h = (unsigned)(uintptr_t)handle->handle;
+#else
    unsigned h = handle->handle;
+#endif
 
    mtx_lock(&screen->bo_table_lock);
 
