@@ -282,7 +282,8 @@ ResolveState(Device *pDevice)
       } else {
          pipe->bind_vs_state(pipe, pDevice->so_variant_handle);
       }
-      pipe->bind_gs_state(pipe, NULL);
+      if (pipe->bind_gs_state)
+         pipe->bind_gs_state(pipe, NULL);
    }
    ResolveDomainShaderVariant(pDevice);
    update_velems(pDevice);
@@ -319,6 +320,10 @@ DrawSkipped(Device *pDevice)
    if (ShaderResourcesExceedLimit(pDevice, MESA_SHADER_VERTEX, pDevice->bound_vs) ||
        ShaderResourcesExceedLimit(pDevice, MESA_SHADER_GEOMETRY, pDevice->bound_gs) ||
        ShaderResourcesExceedLimit(pDevice, MESA_SHADER_FRAGMENT, pDevice->bound_ps)) {
+      LOG_UNSUPPORTED(true);
+      return true;
+   }
+   if (pDevice->gs_bound && !pDevice->pipe->bind_gs_state) {
       LOG_UNSUPPORTED(true);
       return true;
    }
