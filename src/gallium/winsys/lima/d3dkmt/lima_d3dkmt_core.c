@@ -18,7 +18,7 @@
 #include "lima_d3dkmt_public.h"
 #include "lima_d3dkmt_va.h"
 
-#define LIMA_D3DKMT_MAX_DEVICES 4
+#define LIMA_D3DKMT_MAX_DEVICES 16
 #define LIMA_D3DKMT_FD_BASE 0x40100000
 #define LIMA_D3DKMT_MAX_SYNC_FILES 1024
 #define LIMA_D3DKMT_SYNC_FD_BASE 0x41000000
@@ -47,8 +47,24 @@ struct lima_d3dkmt_syncobj {
    uint64_t seq;
 };
 
+/* One-shot window tying the next GEM_CREATE or GEM_OPEN to a D3D runtime resource. */
+struct lima_d3dkmt_pending {
+   bool active;
+   bool open;
+   bool consumed;
+   bool has_surface;
+   void *runtime_resource;
+   M450KMT_SURFACE surface;
+   uint32_t allocation;
+   uint32_t size;
+   uint32_t data_size;
+   uint8_t data[M450KMT_RESOURCE_DATA_MAX];
+};
+
 struct lima_d3dkmt_device {
    M450KMT_DEVICE *kmt;
+   bool runtime;
+   struct lima_d3dkmt_pending pending;
    M450KMT_INFO info;
    mtx_t lock;
    struct lima_d3dkmt_bo *bos;
@@ -132,20 +148,10 @@ bo_release_locked(struct lima_d3dkmt_device *device, struct lima_d3dkmt_bo *bo)
    memset(bo, 0, sizeof(*bo));
 }
 
-int
-lima_d3dkmt_open(void)
+static int
+device_register(struct lima_d3dkmt_device *device)
 {
-   struct lima_d3dkmt_device *device;
    int fd = -1;
-
-   call_once(&registry_once, registry_init);
-
-   device = calloc(1, sizeof(*device));
-   if (!device)
-      return -1;
-
-   if (!M450KMT_OK(m450kmt_open(&device->kmt)))
-      goto fail_free;
 
    m450kmt_info(device->kmt, &device->info);
    if (!device->info.PpCount)
@@ -180,9 +186,169 @@ fail_lock:
    mtx_destroy(&device->lock);
 fail_close:
    m450kmt_close(device->kmt);
-fail_free:
    free(device);
    return -1;
+}
+
+int
+lima_d3dkmt_open(void)
+{
+   struct lima_d3dkmt_device *device;
+
+   call_once(&registry_once, registry_init);
+   device = calloc(1, sizeof(*device));
+   if (!device)
+      return -1;
+   if (!M450KMT_OK(m450kmt_open(&device->kmt))) {
+      free(device);
+      return -1;
+   }
+   return device_register(device);
+}
+
+int
+lima_d3dkmt_open_umd(void *adapter, void *rt_device, const void *callbacks)
+{
+   struct lima_d3dkmt_device *device;
+
+   call_once(&registry_once, registry_init);
+   device = calloc(1, sizeof(*device));
+   if (!device)
+      return -1;
+   if (!M450KMT_OK(m450kmt_open_umd(adapter, rt_device, callbacks, &device->kmt))) {
+      free(device);
+      return -1;
+   }
+   device->runtime = true;
+   return device_register(device);
+}
+
+bool
+lima_d3dkmt_runtime_begin(int fd, void *runtime_resource, const struct lima_d3dkmt_surface *surface)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   bool ok = false;
+
+   if (!device || !device->runtime || !runtime_resource)
+      return false;
+   mtx_lock(&device->lock);
+   if (!device->pending.active) {
+      memset(&device->pending, 0, sizeof(device->pending));
+      device->pending.active = true;
+      device->pending.runtime_resource = runtime_resource;
+      if (surface) {
+         device->pending.has_surface = true;
+         device->pending.surface.Width = surface->width;
+         device->pending.surface.Height = surface->height;
+         device->pending.surface.Pitch = surface->pitch;
+         device->pending.surface.BitsPerPixel = surface->bits_per_pixel;
+         device->pending.surface.D3dFormat = surface->d3d_format;
+         device->pending.surface.Primary = surface->primary;
+         device->pending.surface.VidPnSourceId = surface->vidpn_source_id;
+      }
+      ok = true;
+   }
+   mtx_unlock(&device->lock);
+   return ok;
+}
+
+bool
+lima_d3dkmt_runtime_set_data(int fd, const void *data, uint32_t size)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   struct lima_d3dkmt_pending *p;
+   bool ok = false;
+
+   if (!device || !data || !size || size > M450KMT_RESOURCE_DATA_MAX)
+      return false;
+   mtx_lock(&device->lock);
+   p = &device->pending;
+   if (p->active && !p->open && !p->consumed) {
+      memcpy(p->data, data, size);
+      p->data_size = size;
+      ok = true;
+   }
+   mtx_unlock(&device->lock);
+   return ok;
+}
+
+bool
+lima_d3dkmt_runtime_open_begin(int fd, void *runtime_resource, uint32_t allocation, uint32_t size)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   bool ok = false;
+
+   if (!device || !device->runtime || !runtime_resource || !allocation || !size)
+      return false;
+   mtx_lock(&device->lock);
+   if (!device->pending.active) {
+      memset(&device->pending, 0, sizeof(device->pending));
+      device->pending.active = true;
+      device->pending.open = true;
+      device->pending.runtime_resource = runtime_resource;
+      device->pending.allocation = allocation;
+      device->pending.size = size;
+      ok = true;
+   }
+   mtx_unlock(&device->lock);
+   return ok;
+}
+
+bool
+lima_d3dkmt_runtime_end(int fd)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   bool consumed;
+
+   if (!device)
+      return false;
+   mtx_lock(&device->lock);
+   consumed = device->pending.active && device->pending.consumed;
+   memset(&device->pending, 0, sizeof(device->pending));
+   mtx_unlock(&device->lock);
+   return consumed;
+}
+
+uint32_t
+lima_d3dkmt_bo_allocation(int fd, uint32_t handle)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   struct lima_d3dkmt_bo *bo;
+   uint32_t allocation = 0;
+
+   if (!device)
+      return 0;
+   mtx_lock(&device->lock);
+   bo = bo_lookup(device, handle);
+   if (bo)
+      allocation = bo->kmt.hAllocation;
+   mtx_unlock(&device->lock);
+   return allocation;
+}
+
+bool
+lima_d3dkmt_rebind(int fd, const uint32_t *handles, void *const *runtime_resources, unsigned count)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   bool ok = true;
+
+   if (!device || !device->runtime || !handles || !runtime_resources)
+      return false;
+   mtx_lock(&device->lock);
+   for (unsigned i = 0; i < count && ok; i++)
+      ok = bo_lookup(device, handles[i]) && runtime_resources[i];
+   for (unsigned i = 0; i < count && ok; i++)
+      m450kmt_bo_set_runtime_resource(&bo_lookup(device, handles[i])->kmt, runtime_resources[i]);
+   mtx_unlock(&device->lock);
+   return ok;
+}
+
+void *
+lima_d3dkmt_runtime_context(int fd)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+
+   return device && device->runtime ? m450kmt_context(device->kmt) : NULL;
 }
 
 void
@@ -343,7 +509,18 @@ ioctl_gem_create(struct lima_d3dkmt_device *device, struct drm_lima_gem_create *
       mtx_unlock(&device->lock);
       return ENOMEM;
    }
-   if (!M450KMT_OK(m450kmt_bo_create(device->kmt, size, &bo->kmt))) {
+   if (device->pending.active && !device->pending.open && !device->pending.consumed) {
+      struct lima_d3dkmt_pending *p = &device->pending;
+
+      if (!M450KMT_OK(m450kmt_bo_create_runtime(device->kmt, p->runtime_resource,
+                                                p->has_surface ? &p->surface : NULL, size,
+                                                p->data_size ? p->data : NULL, p->data_size, &bo->kmt))) {
+         lima_va_free(&device->va, va, size);
+         mtx_unlock(&device->lock);
+         return ENOMEM;
+      }
+      p->consumed = true;
+   } else if (!M450KMT_OK(m450kmt_bo_create(device->kmt, size, &bo->kmt))) {
       lima_va_free(&device->va, va, size);
       mtx_unlock(&device->lock);
       return ENOMEM;
@@ -360,6 +537,52 @@ ioctl_gem_create(struct lima_d3dkmt_device *device, struct drm_lima_gem_create *
 
    req->size = size;
    req->handle = handle;
+   return 0;
+}
+
+/* Only the runtime-opened allocation of a pending open window can be opened; the name is not looked up. */
+static int
+ioctl_gem_open(struct lima_d3dkmt_device *device, struct drm_gem_open *req)
+{
+   struct lima_d3dkmt_pending *p = &device->pending;
+   struct lima_d3dkmt_bo *bo;
+   uint32_t handle, size, va;
+
+   mtx_lock(&device->lock);
+   if (!device->runtime || !p->active || !p->open || p->consumed || !req->name ||
+       p->size > UINT32_MAX - (LIMA_VA_PAGE - 1)) {
+      mtx_unlock(&device->lock);
+      return ENOENT;
+   }
+   size = (p->size + LIMA_VA_PAGE - 1) & ~(LIMA_VA_PAGE - 1);
+   handle = bo_alloc_handle(device);
+   if (!handle) {
+      mtx_unlock(&device->lock);
+      return ENOMEM;
+   }
+   bo = &device->bos[handle - 1];
+   va = lima_va_alloc(&device->va, size);
+   if (!va) {
+      mtx_unlock(&device->lock);
+      return ENOMEM;
+   }
+   if (!M450KMT_OK(m450kmt_bo_adopt_runtime(device->kmt, p->runtime_resource, p->allocation, p->size, &bo->kmt))) {
+      lima_va_free(&device->va, va, size);
+      mtx_unlock(&device->lock);
+      return EINVAL;
+   }
+   p->consumed = true;
+   bo->used = true;
+   bo->va = va;
+   bo->size = size;
+   bo->flags = 0;
+   bo->mapped = false;
+   bo->last_access = 0;
+   bo->last_write = 0;
+   mtx_unlock(&device->lock);
+
+   req->handle = handle;
+   req->size = p->size;
    return 0;
 }
 
@@ -594,6 +817,8 @@ lima_d3dkmt_ioctl(int fd, unsigned long request, void *arg)
       error = ioctl_ctx(device, &((struct drm_lima_ctx_free *)arg)->id, false);
    else if (request == DRM_IOCTL_GEM_CLOSE)
       error = ioctl_gem_close(device, arg);
+   else if (request == DRM_IOCTL_GEM_OPEN)
+      error = ioctl_gem_open(device, arg);
    else
       error = ENOSYS;
 
