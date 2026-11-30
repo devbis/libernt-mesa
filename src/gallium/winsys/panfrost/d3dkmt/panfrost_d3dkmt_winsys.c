@@ -12,12 +12,40 @@
 #include "pipe/p_state.h"
 #include "util/format/u_format.h"
 #include "util/u_inlines.h"
+#include "util/driconf.h"
+#include "util/xmlconfig.h"
 #include "malikmt.h"
 #include "pan_d3dkmt_kmod.h"
 #include "pan_public.h"
 #include "pan_device.h"
 #include "pan_resource.h"
 #include "pan_util.h"
+
+static const driOptionDescription panfrost_d3dkmt_driconf[] = {
+#include "panfrost/driinfo_panfrost.h"
+};
+
+/* The screen queries its driconf options while it is created, so a NULL config gets the defaults. */
+static struct pipe_screen *
+panfrost_d3dkmt_create(struct pan_kmod_dev *kmod_dev, const struct pipe_screen_config *config)
+{
+   struct pipe_screen_config defaults = {0};
+   driOptionCache info = {0}, options = {0};
+   struct pipe_screen *screen;
+
+   if (!config) {
+      driParseOptionInfo(&info, panfrost_d3dkmt_driconf, ARRAY_SIZE(panfrost_d3dkmt_driconf));
+      defaults.options = &options;
+      defaults.options_info = &info;
+      config = &defaults;
+   }
+   screen = panfrost_create_screen_kmod(kmod_dev, config);
+   if (config == &defaults) {
+      driDestroyOptionCache(&options);
+      driDestroyOptionInfo(&info);
+   }
+   return screen;
+}
 
 struct pipe_screen *
 panfrost_d3dkmt_screen_create(const struct pipe_screen_config *config)
@@ -27,7 +55,7 @@ panfrost_d3dkmt_screen_create(const struct pipe_screen_config *config)
    if (!kmod_dev)
       return NULL;
 
-   return panfrost_create_screen_kmod(kmod_dev, config);
+   return panfrost_d3dkmt_create(kmod_dev, config);
 }
 
 static struct pan_kmod_dev *
@@ -45,7 +73,7 @@ panfrost_d3dkmt_screen_create_umd(void *adapter, void *device, const void *callb
    if (!kmod_dev)
       return NULL;
 
-   screen = panfrost_create_screen_kmod(kmod_dev, NULL);
+   screen = panfrost_d3dkmt_create(kmod_dev, NULL);
    /* A cached BO would keep a destroyed runtime resource's allocation alive. */
    if (screen)
       pan_device(screen)->debug |= PAN_DBG_NO_CACHE;

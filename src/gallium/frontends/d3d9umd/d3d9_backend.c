@@ -1,7 +1,7 @@
 /*
- * PROJECT:     LiberNT Mali-G31 user-mode support
+ * PROJECT:     LiberNT Mali user-mode support
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Direct3D 9 Gallium backend for the softgpuum UMD core, backed by Panfrost
+ * PURPOSE:     Direct3D 9 Gallium backend for the softgpuum UMD core, backed by Panfrost or Lima
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */
 
@@ -15,10 +15,10 @@
 
 #include "pipe/p_context.h"
 #include "pipe/p_screen.h"
-#include "panfrost_d3dkmt_public.h"
 #include "softgpuum_backend.h"
 #include "d3d9_device.h"
 #include "d3d9_shaders.h"
+#include "d3d9_ws.h"
 
 static HRESULT APIENTRY
 d3d9_create_device(HANDLE device, D3DDDI_DEVICEFUNCS *functions, VOID **context)
@@ -34,7 +34,7 @@ d3d9_create_device(HANDLE device, D3DDDI_DEVICEFUNCS *functions, VOID **context)
    dev = calloc(1, sizeof(*dev));
    if (!dev)
       return E_OUTOFMEMORY;
-   dev->screen = panfrost_d3dkmt_screen_create_umd(rt_adapter, rt_device, callbacks);
+   dev->screen = d3d9_ws_screen_create_umd(rt_adapter, rt_device, callbacks);
    if (!dev->screen) {
       free(dev);
       return E_FAIL;

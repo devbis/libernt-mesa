@@ -1,0 +1,5 @@
+; PROJECT:     LiberNT Mali-450 user-mode support
+; LICENSE:     GPL-3.0-or-later
+
+EXPORTS
+OpenAdapter
