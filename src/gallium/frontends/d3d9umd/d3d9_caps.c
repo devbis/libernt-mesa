@@ -1,5 +1,5 @@
 /*
- * PROJECT:     LiberNT Mali-G31 user-mode support
+ * PROJECT:     LiberNT Mali user-mode support
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Direct3D 9 adapter caps, format operations and query counts
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
@@ -18,7 +18,12 @@
 #include "d3d9_device.h"
 
 #define D3D9_NFMT ((unsigned)(sizeof(d3d9_formats) / sizeof(d3d9_formats[0])))
+#ifdef D3D9UMD_LIMA
+/* Utgard: no vertex texture fetch, volume textures are not exposed, no DXT and no 32-bit float textures. */
+#define TEX (FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_3DACCELERATION)
+#else
 #define TEX (FORMATOP_VERTEXTEXTURE | FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_3DACCELERATION)
+#endif
 #define RT (FORMATOP_OFFSCREEN_RENDERTARGET | FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_OFFSCREENPLAIN)
 #define DISP (FORMATOP_DISPLAYMODE | FORMATOP_PIXELSIZE)
 #define DS (FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH)
@@ -34,15 +39,33 @@ static const FORMATOP d3d9_formats[] = {
    { D3DDDIFMT_A8L8, TEX | FORMATOP_OFFSCREENPLAIN, 1, 1, 16 },
    { D3DDDIFMT_A8B8G8R8, TEX | RT | FORMATOP_AUTOGENMIPMAP, 1, 1, 32 },
    { D3DDDIFMT_A16B16G16R16F, TEX | RT | FORMATOP_NOFILTER, 1, 1, 64 },
+#ifndef D3D9UMD_LIMA
    { D3DDDIFMT_A32B32G32R32F, TEX | RT | FORMATOP_NOFILTER, 1, 1, 128 },
    { D3DDDIFMT_R32F, TEX | RT | FORMATOP_NOFILTER, 1, 1, 32 },
    { D3DDDIFMT_DXT1, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE, 1, 1, 0 },
    { D3DDDIFMT_DXT3, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE, 1, 1, 0 },
    { D3DDDIFMT_DXT5, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE, 1, 1, 0 },
+#endif
    { D3DDDIFMT_D16, DS, 1, 1, 0 },
    { D3DDDIFMT_D24S8, DS, 1, 1, 0 },
    { D3DDDIFMT_D24X8, DS, 1, 1, 0 },
 };
+
+#ifdef D3D9UMD_LIMA
+/* Lima's query results are stubs, so only EVENT is reported. */
+static const D3DDDIQUERYTYPE d3d9_queries[] = {
+   D3DDDIQUERYTYPE_EVENT,
+};
+#else
+static const D3DDDIQUERYTYPE d3d9_queries[] = {
+   D3DDDIQUERYTYPE_EVENT,
+   D3DDDIQUERYTYPE_OCCLUSION,
+   D3DDDIQUERYTYPE_TIMESTAMP,
+   D3DDDIQUERYTYPE_TIMESTAMPDISJOINT,
+   D3DDDIQUERYTYPE_TIMESTAMPFREQ,
+};
+#endif
+#define D3D9_NQUERY ((unsigned)(sizeof(d3d9_queries) / sizeof(d3d9_queries[0])))
 
 static bool
 d3d9_format_known(D3DDDIFORMAT fmt, bool rt)
@@ -128,6 +151,23 @@ d3d9_fill_caps(D3DCAPS9 *c)
    c->MaxVShaderInstructionsExecuted = 65535;
    c->MaxPShaderInstructionsExecuted = 65535;
    c->NumberOfAdaptersInGroup = 1;
+#ifdef D3D9UMD_LIMA
+   c->TextureCaps &= ~(D3DPTEXTURECAPS_MIPVOLUMEMAP | D3DPTEXTURECAPS_VOLUMEMAP);
+   c->VolumeTextureFilterCaps = 0;
+   c->VolumeTextureAddressCaps = 0;
+   c->MaxVolumeExtent = 0;
+   c->MaxPointSize = 100.0f;
+   c->VertexShaderVersion = D3DVS_VERSION(2, 0);
+   c->PixelShaderVersion = D3DPS_VERSION(2, 0);
+   c->VS20Caps.NumTemps = D3DVS20_MIN_NUMTEMPS;
+   c->VS20Caps.StaticFlowControlDepth = D3DVS20_MIN_STATICFLOWCONTROLDEPTH;
+   c->PS20Caps.NumTemps = D3DPS20_MIN_NUMTEMPS;
+   c->PS20Caps.NumInstructionSlots = D3DPS20_MIN_NUMINSTRUCTIONSLOTS;
+   c->MaxVertexShader30InstructionSlots = 0;
+   c->MaxPixelShader30InstructionSlots = 0;
+   c->MaxVShaderInstructionsExecuted = 65535;
+   c->MaxPShaderInstructionsExecuted = 0;
+#endif
 }
 
 HRESULT APIENTRY
@@ -157,21 +197,21 @@ d3d9_caps_get(CONST D3DDDIARG_GETCAPS *data)
          return E_INVALIDARG;
       q->QualityLevels = (q->MsType == D3DDDIMULTISAMPLE_NONE || q->MsType == D3DDDIMULTISAMPLE_4_SAMPLES) &&
                          d3d9_format_known(q->Format, false) ? 1 : 0;
+#ifdef D3D9UMD_LIMA
+      if (q->MsType != D3DDDIMULTISAMPLE_NONE && q->Format == D3DDDIFMT_A16B16G16R16F)
+         q->QualityLevels = 0;
+#endif
       return S_OK;
    }
    case D3DDDICAPS_GETD3DQUERYCOUNT:
       if (data->DataSize < sizeof(UINT))
          return E_INVALIDARG;
-      *(UINT *)data->pData = 5;
+      *(UINT *)data->pData = D3D9_NQUERY;
       return S_OK;
    case D3DDDICAPS_GETD3DQUERYDATA:
-      if (data->DataSize < 5 * sizeof(D3DDDIQUERYTYPE))
+      if (data->DataSize < sizeof(d3d9_queries))
          return E_INVALIDARG;
-      ((D3DDDIQUERYTYPE *)data->pData)[0] = D3DDDIQUERYTYPE_EVENT;
-      ((D3DDDIQUERYTYPE *)data->pData)[1] = D3DDDIQUERYTYPE_OCCLUSION;
-      ((D3DDDIQUERYTYPE *)data->pData)[2] = D3DDDIQUERYTYPE_TIMESTAMP;
-      ((D3DDDIQUERYTYPE *)data->pData)[3] = D3DDDIQUERYTYPE_TIMESTAMPDISJOINT;
-      ((D3DDDIQUERYTYPE *)data->pData)[4] = D3DDDIQUERYTYPE_TIMESTAMPFREQ;
+      memcpy(data->pData, d3d9_queries, sizeof(d3d9_queries));
       return S_OK;
    default:
       return E_NOTIMPL;

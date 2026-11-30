@@ -1,5 +1,5 @@
 /*
- * PROJECT:     LiberNT Mali-G31 user-mode support
+ * PROJECT:     LiberNT Mali user-mode support
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Direct3D 9 resources, lock, copy and present on Gallium resources
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
@@ -20,16 +20,14 @@
 #include "softgpuum_backend.h"
 #include "drm-uapi/drm_fourcc.h"
 #include "frontend/winsys_handle.h"
-#include "pan_resource.h"
-#include "panfrost_d3dkmt_public.h"
 #include "d3d9_convert.h"
 #include "d3d9_device.h"
+#include "d3d9_ws.h"
 
 #define FMT_A8R8G8B8 21
 #define FMT_X8R8G8B8 22
 #define FMT_D24S8 75
 #define FMT_D24X8 77
-#define MALI_PITCH_ALIGN 64
 #define D3D9_SHARED_VERSION 1
 
 /* Resource-level private data of a shared resource: what OpenResource needs to rebuild the pipe_resource. */
@@ -71,22 +69,16 @@ mali_eligible(const struct pipe_resource *t, const D3DDDIARG_CREATERESOURCE *a)
           !util_format_is_depth_or_stencil(t->format) && t->usage != PIPE_USAGE_STAGING;
 }
 
-static unsigned
-mali_stride(struct pipe_resource *res)
-{
-   return pan_resource(res)->plane.layout.slices[0].tiled_or_linear.row_stride_B;
-}
-
 /* The BO is the runtime's allocation, so the miniport can present it without a copy and other processes can open it. */
 static struct pipe_resource *
 mali_create(struct d3d9_device *dev, const D3DDDIARG_CREATERESOURCE *a, const struct pipe_resource *t, bool shared,
             bool present, uint32_t *alloc)
 {
-   struct panfrost_d3dkmt_surface surface;
+   d3d9_ws_surface surface;
    struct d3d9_shared_blob blob;
    struct pipe_resource lt = *t;
    struct pipe_resource *res;
-   unsigned pitch = align(t->width0 * util_format_get_blocksize(t->format), MALI_PITCH_ALIGN);
+   unsigned pitch = d3d9_ws_pitch(t->width0, util_format_get_blocksize(t->format));
    bool consumed;
 
    lt.bind |= PIPE_BIND_LINEAR | (shared ? PIPE_BIND_SHARED : 0);
@@ -99,7 +91,7 @@ mali_create(struct d3d9_device *dev, const D3DDDIARG_CREATERESOURCE *a, const st
    surface.primary = a->Flags.Primary;
    surface.vidpn_source_id = a->Flags.Primary ? a->VidPnSourceId : 0;
 
-   if (!panfrost_d3dkmt_runtime_resource_begin(dev->screen, a->hResource, present ? &surface : NULL))
+   if (!d3d9_ws_runtime_resource_begin(dev->screen, a->hResource, present ? &surface : NULL))
       return NULL;
    if (shared) {
       memset(&blob, 0, sizeof(blob));
@@ -109,20 +101,20 @@ mali_create(struct d3d9_device *dev, const D3DDDIARG_CREATERESOURCE *a, const st
       blob.height = t->height0;
       blob.pitch = pitch;
       blob.flags = a->Flags.Value;
-      if (!panfrost_d3dkmt_runtime_resource_set_data(dev->screen, &blob, sizeof(blob))) {
-         (void)panfrost_d3dkmt_runtime_resource_end(dev->screen);
+      if (!d3d9_ws_runtime_resource_set_data(dev->screen, &blob, sizeof(blob))) {
+         (void)d3d9_ws_runtime_resource_end(dev->screen);
          return NULL;
       }
    }
    res = dev->screen->resource_create(dev->screen, &lt);
-   consumed = panfrost_d3dkmt_runtime_resource_end(dev->screen);
+   consumed = d3d9_ws_runtime_resource_end(dev->screen);
    if (!res)
       return NULL;
-   if (!consumed || mali_stride(res) != pitch) {
+   if (!consumed || d3d9_ws_stride(res) != pitch) {
       pipe_resource_reference(&res, NULL);
       return NULL;
    }
-   *alloc = panfrost_d3dkmt_resource_allocation(dev->screen, res);
+   *alloc = d3d9_ws_resource_allocation(dev->screen, res);
    return res;
 }
 
@@ -605,7 +597,7 @@ present_zero_copy(struct d3d9_device *dev, CONST D3DDDIARG_PRESENT *a, const str
    memset(&present, 0, sizeof(present));
    present.hSrcAllocation = src->alloc;
    present.hDstAllocation = dst ? dst->alloc : 0;
-   present.hContext = panfrost_d3dkmt_present_context(dev->screen);
+   present.hContext = d3d9_ws_present_context(dev->screen);
    if (!present.hContext)
       return E_FAIL;
    return dev->callbacks->pfnPresentCb(dev->rt_device, &present);
@@ -670,7 +662,7 @@ d3d9_open_resource(HANDLE device, D3DDDIARG_OPENRESOURCE *a)
    if (!dev || !a || a->NumAllocations != 1 || !a->pOpenAllocationInfo || !a->pOpenAllocationInfo[0].hAllocation ||
        !a->hResource)
       return E_INVALIDARG;
-   if (!panfrost_d3dkmt_parse_resource_private(a->pPrivateDriverData, a->PrivateDriverDataSize, &bo_size, &data,
+   if (!d3d9_ws_parse_resource_private(a->pPrivateDriverData, a->PrivateDriverDataSize, &bo_size, &data,
                                                &data_size) ||
        data_size != sizeof(blob))
       return E_INVALIDARG;
@@ -704,20 +696,21 @@ d3d9_open_resource(HANDLE device, D3DDDIARG_OPENRESOURCE *a)
       return E_OUTOFMEMORY;
    }
    memset(&whandle, 0, sizeof(whandle));
-   whandle.type = WINSYS_HANDLE_TYPE_FD;
-   whandle.handle = (HANDLE)(uintptr_t)1; /* The runtime-mode kmod ignores the value and adopts the opened allocation. */
+   d3d9_ws_open_handle(&whandle, a->pOpenAllocationInfo[0].hAllocation);
    whandle.modifier = DRM_FORMAT_MOD_LINEAR;
    whandle.stride = blob.pitch;
 
-   if (!panfrost_d3dkmt_open_runtime_resource_begin(dev->screen, a->hResource, a->pOpenAllocationInfo[0].hAllocation,
+   if (!d3d9_ws_open_runtime_resource_begin(dev->screen, a->hResource, a->pOpenAllocationInfo[0].hAllocation,
                                                     bo_size)) {
       free(r->xfer);
       free(r);
       return E_FAIL;
    }
    res = dev->screen->resource_from_handle(dev->screen, &t, &whandle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
-   consumed = panfrost_d3dkmt_runtime_resource_end(dev->screen);
-   if (res && (!consumed || mali_stride(res) != blob.pitch))
+   consumed = d3d9_ws_runtime_resource_end(dev->screen);
+   /* An allocation this device already opened is reused without a new open. */
+   if (res && ((!consumed && d3d9_ws_resource_allocation(dev->screen, res) != a->pOpenAllocationInfo[0].hAllocation) ||
+               d3d9_ws_stride(res) != blob.pitch))
       pipe_resource_reference(&res, NULL);
    if (!res) {
       free(r->xfer);
