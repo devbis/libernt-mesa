@@ -24,7 +24,8 @@ panfrost_fence_reference(struct pipe_screen *pscreen,
    struct pipe_fence_handle *old = *ptr;
 
    if (pipe_reference(&old->reference, &fence->reference)) {
-      drmSyncobjDestroy(panfrost_device_fd(dev), old->syncobj);
+      if (!dev->kmod.dev->ops->wait_seq)
+         drmSyncobjDestroy(panfrost_device_fd(dev), old->syncobj);
       free(old);
    }
 
@@ -45,8 +46,16 @@ panfrost_fence_finish(struct pipe_screen *pscreen, struct pipe_context *ctx,
    if (abs_timeout == OS_TIMEOUT_INFINITE)
       abs_timeout = INT64_MAX;
 
-   ret = drmSyncobjWait(panfrost_device_fd(dev), &fence->syncobj, 1,
-                        abs_timeout, DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
+   if (dev->kmod.dev->ops->wait_seq) {
+      int64_t timeout_ns = timeout ? INT64_MAX : 0;
+
+      ret = dev->kmod.dev->ops->wait_seq(dev->kmod.dev, fence->seq, timeout_ns);
+      ret = ret ? -1 : 0;
+   } else if (dev->kmod.dev->ops->wait_idle)
+      ret = dev->kmod.dev->ops->wait_idle(dev->kmod.dev);
+   else
+      ret = drmSyncobjWait(panfrost_device_fd(dev), &fence->syncobj, 1,
+                           abs_timeout, DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
 
    fence->signaled = (ret >= 0);
    return fence->signaled;
@@ -110,6 +119,16 @@ panfrost_fence_create(struct panfrost_context *ctx)
 {
    struct panfrost_device *dev = pan_device(ctx->base.screen);
    int fd = -1, ret;
+
+   if (dev->kmod.dev->ops->wait_seq) {
+      struct pipe_fence_handle *seq_fence = calloc(1, sizeof(*seq_fence));
+
+      if (!seq_fence)
+         return NULL;
+      seq_fence->seq = ctx->last_seq;
+      pipe_reference_init(&seq_fence->reference, 1);
+      return seq_fence;
+   }
 
    /* Snapshot the last rendering out fence. We'd rather have another
     * syncobj instead of a sync file, but this is all we get.

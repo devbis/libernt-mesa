@@ -490,8 +490,36 @@ struct pan_kmod_ops {
     */
    int (*bo_export)(struct pan_kmod_bo *bo, int dmabuf_fd);
 
+   /* Backends without dma-buf FDs import and export buffer objects by a
+    * native share ID (a D3DKMT global share handle on Windows), which
+    * travels where the FD would. Both are optional and replace the FD paths.
+    * bo_export_share returns the (positive) share ID or -1.
+    */
+   struct pan_kmod_bo *(*bo_import_share)(struct pan_kmod_dev *dev,
+                                          uint32_t share);
+   int (*bo_export_share)(struct pan_kmod_bo *bo);
+
    /* Get the file offset to use to mmap() a buffer object. */
    off_t (*bo_get_mmap_offset)(struct pan_kmod_bo *bo);
+
+   /* Backends without an mmap()-able fd return the CPU pointer directly.
+    * bo_munmap is called instead of munmap() on such pointers. Optional.
+    */
+   void *(*bo_mmap)(struct pan_kmod_bo *bo);
+   void (*bo_munmap)(struct pan_kmod_bo *bo, void *ptr);
+
+   /* Backends without DRM syncobjs submit a Job Manager chain directly and
+    * signal completion through wait_idle() or wait_seq(). All are optional.
+    * jm_submit returns 0 on success or a positive errno value and stores a
+    * sequence number for the job in *seq.
+    * wait_seq returns 0 once that job has retired, ETIMEDOUT when timeout_ns
+    * is 0 and it has not, or another positive errno value.
+    */
+   int (*jm_submit)(struct pan_kmod_dev *dev, uint64_t jc,
+                    const uint32_t *bo_handles, uint32_t bo_count,
+                    bool fragment, uint64_t *seq);
+   int (*wait_idle)(struct pan_kmod_dev *dev);
+   int (*wait_seq)(struct pan_kmod_dev *dev, uint64_t seq, int64_t timeout_ns);
 
    /* Flush the pending BO map syncs. */
    int (*flush_bo_map_syncs)(struct pan_kmod_dev *dev);
@@ -706,6 +734,15 @@ pan_kmod_bo_export(struct pan_kmod_bo *bo)
 
    int fd;
 
+   if (bo->dev->ops->bo_export_share) {
+      fd = bo->dev->ops->bo_export_share(bo);
+      if (fd < 0)
+         return -1;
+
+      bo->flags |= PAN_KMOD_BO_FLAG_EXPORTED;
+      return fd;
+   }
+
    if (drmPrimeHandleToFD(bo->dev->fd, bo->handle, DRM_CLOEXEC | DRM_RDWR,
                           &fd)) {
       mesa_loge("drmPrimeHandleToFD() failed (err=%d)", errno);
@@ -756,6 +793,11 @@ pan_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
    /* Don't bother trying an mmap() if it's not allowed. */
    if (bo->flags & PAN_KMOD_BO_FLAG_NO_MMAP)
       return MAP_FAILED;
+
+   if (bo->dev->ops->bo_mmap) {
+      void *cpu = bo->dev->ops->bo_mmap(bo);
+      return cpu ? cpu : MAP_FAILED;
+   }
 
    mmap_offset = bo->dev->ops->bo_get_mmap_offset(bo);
    if (mmap_offset < 0)

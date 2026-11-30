@@ -89,7 +89,7 @@ jm_submit_jc(struct panfrost_batch *batch, uint64_t first_job_desc,
    submit.jc = first_job_desc;
    submit.requirements = reqs;
 
-   if (ctx->in_sync_fd >= 0) {
+   if (!dev->kmod.dev->ops->jm_submit && ctx->in_sync_fd >= 0) {
       ret = drmSyncobjImportSyncFile(panfrost_device_fd(dev), ctx->in_sync_obj,
                                      ctx->in_sync_fd);
       assert(!ret);
@@ -152,19 +152,26 @@ jm_submit_jc(struct panfrost_batch *batch, uint64_t first_job_desc,
    submit.bo_handles = (uint64_t)(uintptr_t)bo_handles;
    if (ctx->is_noop)
       ret = 0;
+   else if (dev->kmod.dev->ops->jm_submit)
+      ret = dev->kmod.dev->ops->jm_submit(
+         dev->kmod.dev, first_job_desc, bo_handles, submit.bo_handle_count,
+         reqs & PANFROST_JD_REQ_FS, &batch->ctx->last_seq);
    else
       ret = pan_kmod_ioctl(panfrost_device_fd(dev), DRM_IOCTL_PANFROST_SUBMIT,
                            &submit);
    free(bo_handles);
 
    if (ret)
-      return errno;
+      return dev->kmod.dev->ops->jm_submit ? ret : errno;
 
    /* Trace the job if we're doing that */
    if (dev->debug & (PAN_DBG_TRACE | PAN_DBG_SYNC)) {
       /* Wait so we can get errors reported back */
-      ret = drmSyncobjWait(panfrost_device_fd(dev), &out_sync, 1, INT64_MAX,
-                           0, NULL);
+      if (dev->kmod.dev->ops->wait_idle)
+         ret = dev->kmod.dev->ops->wait_idle(dev->kmod.dev);
+      else
+         ret = drmSyncobjWait(panfrost_device_fd(dev), &out_sync, 1, INT64_MAX,
+                              0, NULL);
       if (ret)
          return errno;
 
@@ -1067,6 +1074,11 @@ GENX(jm_init_context)(struct panfrost_context *ctx)
 
    struct panfrost_device *dev = pan_device(ctx->base.screen);
    enum drm_panfrost_jm_ctx_priority prio;
+
+   if (dev->kmod.dev->ops->jm_submit) {
+      ctx->jm.handle = 0;
+      return 0;
+   }
 
    if (ctx->flags & PIPE_CONTEXT_HIGH_PRIORITY)
       prio = PANFROST_JM_CTX_PRIORITY_HIGH;
