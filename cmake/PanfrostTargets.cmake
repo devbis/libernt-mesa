@@ -303,6 +303,65 @@ if(DEFINED _mesa_d3d10umd_sources)
         LINKER_LANGUAGE CXX
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/src/gallium/targets/d3d10umd")
     add_custom_target(mesa_d3d_mali ALL DEPENDS malid3d)
+
+    add_library(malid3d9 SHARED EXCLUDE_FROM_ALL
+        "${MESA_LIBERNT_SOURCE_DIR}/dll/directx/softgpuum/softgpuum.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_backend.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_sm.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_convert.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_shaders.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_state.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_resource.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_caps.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_ff.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_ff_gen.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_query.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d9umd/d3d9_tgsi.c"
+        "${PROJECT_SOURCE_DIR}/src/gallium/targets/d3d9umd/malid3d9.def")
+    mesa_pan_target_defaults(malid3d9)
+    target_include_directories(malid3d9 BEFORE PRIVATE
+        "${MESA_LIBERNT_SOURCE_DIR}/sdk/include/ddk")
+    target_include_directories(malid3d9 PRIVATE
+        "${MESA_LIBERNT_SOURCE_DIR}/dll/directx/softgpuum"
+        "${MESA_LIBERNT_SOURCE_DIR}/sdk/include"
+        "${PROJECT_SOURCE_DIR}/include/winddk"
+        "${PROJECT_SOURCE_DIR}/src/gallium/winsys"
+        "${PROJECT_SOURCE_DIR}/src/gallium/winsys/panfrost/d3dkmt")
+    target_compile_definitions(malid3d9 PRIVATE GALLIUM_PANFROST)
+    set_source_files_properties("${MESA_LIBERNT_SOURCE_DIR}/dll/directx/softgpuum/softgpuum.c"
+        PROPERTIES COMPILE_OPTIONS "-std=gnu11;-Wno-missing-prototypes")
+    target_compile_options(malid3d9 PRIVATE
+        "-idirafter${MESA_LIBERNT_SOURCE_DIR}/sdk/include/psdk")
+    target_link_libraries(malid3d9 PRIVATE
+        "-Wl,-O1"
+        "-Wl,--gc-sections"
+        "-Wl,--nxcompat"
+        "-Wl,--dynamicbase"
+        panfrost
+        gallium
+        nir
+        compiler
+        mesa_util
+        mesa_util_simd
+        blake3
+        mesa_util_c11
+        vtn
+        xmlconfig
+        "${MESA_LIBERNT_BUILD_DIR}/sdk/lib/malikmt/libmalikmt.a"
+        "${MESA_LIBERNT_BUILD_DIR}/sdk/lib/3rdparty/zlib/libzlib.a"
+        "-static-libgcc"
+        "-static-libstdc++"
+        ${MESA_LINK_LIBM}
+        "-lkernel32"
+        "-luser32"
+        "-lgdi32"
+        "-ladvapi32"
+        ${MESA_LINK_SYNCHRONIZATION}
+        "-lws2_32")
+    set_target_properties(malid3d9 PROPERTIES
+        PREFIX ""
+        LINKER_LANGUAGE CXX
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/src/gallium/targets/d3d9umd")
 else()
     message(STATUS "Mesa CMake: malid3d needs MESA_V3D for the shared D3D10 frontend sources; skipped")
 endif()
