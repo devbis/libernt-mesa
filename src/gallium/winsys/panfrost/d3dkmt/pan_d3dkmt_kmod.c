@@ -15,6 +15,7 @@
 #include "malikmt.h"
 #include "pan_d3dkmt_pending.h"
 #include "pan_d3dkmt_va.h"
+#include "util/os_time.h"
 
 #define D3D_PAGE_SIZE           0x1000ull
 #define D3D_ARENA_SIZE          (8ull << 20)
@@ -399,8 +400,18 @@ pan_d3dkmt_kmod_wait_seq(struct pan_kmod_dev *pdev, uint64_t seq, int64_t timeou
    if (done)
       return 0;
 
-   /* TODO: a finite non-zero timeout needs a timed kernel wait; it is treated as a blocking wait. */
-   status = malikmt_bo_wait(dev->kmt, &dev->fences[seq % D3D_FENCE_SLOTS], timeout_ns != 0);
+   if (timeout_ns > 0) {
+      int64_t deadline = os_time_get_nano() + timeout_ns;
+
+      for (;;) {
+         status = malikmt_bo_wait(dev->kmt, &dev->fences[seq % D3D_FENCE_SLOTS], false);
+         if (status != MALIKMT_STATUS_BUSY || os_time_get_nano() >= deadline)
+            break;
+         os_time_sleep(200);
+      }
+   } else {
+      status = malikmt_bo_wait(dev->kmt, &dev->fences[seq % D3D_FENCE_SLOTS], timeout_ns != 0);
+   }
    if (status == MALIKMT_STATUS_BUSY)
       return ETIMEDOUT;
    if (!MALIKMT_OK(status))
@@ -607,6 +618,143 @@ d3d_kmod_jm_submit(struct pan_kmod_dev *dev, uint64_t jc, const uint32_t *bo_han
    return ret < 0 ? -ret : ret;
 }
 
+struct d3d_perf_session
+{
+   struct pan_kmod_perf_session base;
+   struct pan_kmod_perf_sample_layout layout;
+   struct pan_kmod_perf_consolidated_sample consolidated;
+   struct pan_kmod_perf_dumped_sample dumped;
+   simple_mtx_t lock;
+   void *hw_sample;
+   uint32_t hw_bytes;
+   bool enabled;
+};
+
+static uint32_t
+d3d_perf_hw_blocks(const struct pan_kmod_dev *pdev)
+{
+   return 2 + pan_query_core_id_range(&pdev->props) + pan_query_l2_slices(&pdev->props);
+}
+
+static int64_t
+d3d_perf_get_hw_counter_value(struct mali_perf_backend *backend, struct mali_perf_hw_counter_id id)
+{
+   struct d3d_perf_session *session = container_of(backend, struct d3d_perf_session, base.mali_perf_backend);
+   uint32_t counters_per_block = pan_query_perf_counter_per_block(&session->base.dev->props);
+   int64_t *base = session->dumped.data + session->layout.block_type_offset[id.block.type];
+
+   base += counters_per_block * id.block.index;
+   return base[id.index];
+}
+
+static void
+d3d_perf_destroy(struct pan_kmod_perf_session *psession)
+{
+   struct d3d_perf_session *session = container_of(psession, struct d3d_perf_session, base);
+   struct pan_kmod_dev *pdev = psession->dev;
+
+   if (session->enabled)
+      (void)malikmt_perf_stop(to_d3d_dev(pdev)->kmt);
+   if (session->hw_sample)
+      pan_kmod_dev_free(pdev, session->hw_sample);
+   pan_kmod_perf_consolidated_sample_cleanup(pdev, &session->consolidated);
+   pan_kmod_perf_dumped_sample_cleanup(pdev, &session->dumped);
+   pan_kmod_perf_sample_layout_cleanup(pdev, &session->layout);
+   simple_mtx_destroy(&session->lock);
+   pan_kmod_dev_free(pdev, session);
+}
+
+static struct pan_kmod_perf_session *
+d3d_perf_create(struct pan_kmod_dev *pdev)
+{
+   struct pan_kmod_perf_caps caps = {.min_sampling_period_ns = 1000000};
+   struct mali_perf_backend backend = {.get_hw_counter_value = d3d_perf_get_hw_counter_value};
+   uint32_t hw_blk_cnt = d3d_perf_hw_blocks(pdev);
+   uint32_t offset = 0;
+   struct d3d_perf_session *session = pan_kmod_dev_alloc(pdev, sizeof(*session));
+
+   if (!session)
+      return NULL;
+
+   simple_mtx_init(&session->lock, mtx_plain);
+   pan_kmod_perf_session_init(&session->base, pdev, caps, backend);
+   session->hw_bytes = hw_blk_cnt * pan_query_perf_counter_per_block(&pdev->props) * sizeof(uint32_t);
+
+   if (pan_kmod_perf_sample_layout_init(pdev, &session->layout, hw_blk_cnt))
+      goto err;
+   pan_kmod_perf_sample_layout_add_section(pdev, &session->layout, MALI_PERF_BLOCK_GPU_FRONT_END, 0, &offset);
+   pan_kmod_perf_sample_layout_add_section(pdev, &session->layout, MALI_PERF_BLOCK_TILER, 0, &offset);
+   pan_kmod_perf_sample_layout_add_memsys_sections(pdev, &session->layout, &offset);
+   pan_kmod_perf_sample_layout_add_shader_core_sections(pdev, &session->layout, &offset);
+
+   session->hw_sample = pan_kmod_dev_alloc(pdev, session->hw_bytes);
+   if (!session->hw_sample || pan_kmod_perf_consolidated_sample_init(pdev, &session->layout, &session->consolidated) ||
+       pan_kmod_perf_dumped_sample_init(pdev, &session->layout, &session->dumped))
+      goto err;
+   return &session->base;
+
+err:
+   d3d_perf_destroy(&session->base);
+   return NULL;
+}
+
+static int
+d3d_perf_enable(struct pan_kmod_perf_session *psession, const struct pan_kmod_perf_config *cfg)
+{
+   struct d3d_perf_session *session = container_of(psession, struct d3d_perf_session, base);
+   MALIKMT_STATUS status;
+
+   if (session->enabled)
+      return -EBUSY;
+   status = malikmt_perf_start(to_d3d_dev(psession->dev)->kmt, cfg->counter_set);
+   if (!MALIKMT_OK(status))
+      return -EIO;
+
+   psession->config = *cfg;
+   session->enabled = true;
+   simple_mtx_lock(&session->lock);
+   session->consolidated.time_span.start_gpu_ts = os_time_get_nano();
+   session->consolidated.time_span.end_gpu_ts = session->consolidated.time_span.start_gpu_ts;
+   simple_mtx_unlock(&session->lock);
+   return 0;
+}
+
+static int
+d3d_perf_disable(struct pan_kmod_perf_session *psession)
+{
+   struct d3d_perf_session *session = container_of(psession, struct d3d_perf_session, base);
+
+   if (!session->enabled)
+      return 0;
+   session->enabled = false;
+   return MALIKMT_OK(malikmt_perf_stop(to_d3d_dev(psession->dev)->kmt)) ? 0 : -EIO;
+}
+
+static void
+d3d_perf_dump(struct pan_kmod_perf_session *psession, struct mali_perf_dump_info *info)
+{
+   struct d3d_perf_session *session = container_of(psession, struct d3d_perf_session, base);
+   struct pan_kmod_dev *pdev = psession->dev;
+   uint32_t written = 0;
+
+   simple_mtx_lock(&session->lock);
+   if (session->enabled &&
+       MALIKMT_OK(malikmt_perf_dump(to_d3d_dev(pdev)->kmt, session->hw_sample, session->hw_bytes, &written)) &&
+       written == session->hw_bytes) {
+      uint64_t now = os_time_get_nano();
+
+      for (uint32_t i = 0; i < session->layout.section_count; i++) {
+         uint32_t *in = (uint32_t *)((uint8_t *)session->hw_sample + session->layout.sections[i].hw_sample_offset);
+
+         in[0] = (uint32_t)now;
+         in[1] = (uint32_t)(now >> 32);
+      }
+      pan_kmod_perf_consolidate_sample(pdev, &session->layout, session->hw_sample, &session->consolidated);
+   }
+   *info = pan_kmod_perf_dump_sample(pdev, &session->layout, &session->consolidated, &session->dumped);
+   simple_mtx_unlock(&session->lock);
+}
+
 static const struct pan_kmod_ops d3d_kmod_ops = {
    .dev_destroy = d3d_kmod_dev_destroy,
    .dev_query_user_va_range = d3d_kmod_dev_query_user_va_range,
@@ -630,6 +778,11 @@ static const struct pan_kmod_ops d3d_kmod_ops = {
    .vm_query_state = d3d_kmod_vm_query_state,
    .query_timestamp = d3d_kmod_query_timestamp,
    .bo_set_label = d3d_kmod_bo_set_label,
+   .perf_create = d3d_perf_create,
+   .perf_destroy = d3d_perf_destroy,
+   .perf_enable = d3d_perf_enable,
+   .perf_disable = d3d_perf_disable,
+   .perf_dump = d3d_perf_dump,
 };
 
 static bool
@@ -659,6 +812,7 @@ d3d_kmod_query_props(struct pan_kmod_dev_props *props, const MALIKMT_INFO *info)
 
    /* TODO: GPU timestamp queries need the timestamp registers and a clock rate from the miniport. */
    props->gpu_can_query_timestamp = false;
+   props->timestamp_cycles_to_ns_factor = 1.0;
    props->allowed_group_priorities_mask = PAN_KMOD_GROUP_ALLOW_PRIORITY_MEDIUM;
    props->supported_bo_flags = PAN_KMOD_BO_FLAG_EXECUTABLE | PAN_KMOD_BO_FLAG_NO_MMAP;
    props->is_io_coherent = false;
