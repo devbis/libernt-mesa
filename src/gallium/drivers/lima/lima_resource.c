@@ -192,6 +192,9 @@ lima_resource_create_bo(struct pipe_screen *pscreen,
    return pres;
 }
 
+/* Set by a winsys that can show a linear display target directly (scanout flip); NULL otherwise. */
+bool (*lima_display_target_wants_linear)(const struct pipe_resource *templat);
+
 static struct pipe_resource *
 _lima_resource_create_with_modifiers(struct pipe_screen *pscreen,
                                      const struct pipe_resource *templat,
@@ -212,6 +215,10 @@ _lima_resource_create_with_modifiers(struct pipe_screen *pscreen,
       should_tile = false;
 
    if (templat->bind & (PIPE_BIND_LINEAR | PIPE_BIND_SCANOUT))
+      should_tile = false;
+
+   if (should_tile && (templat->bind & PIPE_BIND_DISPLAY_TARGET) && lima_display_target_wants_linear &&
+       lima_display_target_wants_linear(templat))
       should_tile = false;
 
    /* If there's no user modifiers and buffer is shared we use linear */
