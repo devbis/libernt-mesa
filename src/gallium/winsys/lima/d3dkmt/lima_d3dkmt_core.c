@@ -5,6 +5,8 @@
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */
 
+#include <stdio.h>
+#include <windows.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -38,6 +40,9 @@ struct lima_d3dkmt_bo {
    uint32_t size;
    uint32_t flags;
    bool mapped;
+   /* Created before the first context: screen-lifetime data (lima's pp_buffer) that GP and PP jobs read through
+    * their page tables without listing it. Linux keeps every BO of a context mapped; here it is added to each job. */
+   bool persistent;
    uint64_t last_access;
    uint64_t last_write;
 };
@@ -74,6 +79,7 @@ struct lima_d3dkmt_device {
    uint64_t seq;
    uint64_t retired;
    bool ctx_used[LIMA_D3DKMT_MAX_CTX];
+   bool ctx_seen;
    struct lima_d3dkmt_syncobj syncobjs[LIMA_D3DKMT_MAX_SYNCOBJ];
 };
 
@@ -309,6 +315,45 @@ lima_d3dkmt_runtime_end(int fd)
    return consumed;
 }
 
+/* Scanout flip: the display shows the BO from the next frame on (Restore: back to the desktop). */
+int
+lima_d3dkmt_flip(int fd, uint32_t handle, uint32_t pitch, uint32_t width, uint32_t height, bool restore)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   struct lima_d3dkmt_bo *bo;
+   M450KMT_STATUS status = (M450KMT_STATUS)0xC000000DL;
+
+   if (!device)
+      return -1;
+   mtx_lock(&device->lock);
+   bo = bo_lookup(device, handle);
+   if (bo)
+      status = restore ? m450kmt_flip_restore(device->kmt, &bo->kmt)
+                       : m450kmt_flip(device->kmt, &bo->kmt, pitch, width, height);
+   mtx_unlock(&device->lock);
+   return M450KMT_OK(status) ? 0 : -1;
+}
+
+/* Display overlay (second layer): the BO is shown at x, y over the desktop. off: switches the layer off. */
+int
+lima_d3dkmt_overlay(int fd, uint32_t handle, uint32_t pitch, uint32_t width, uint32_t height, uint32_t x, uint32_t y,
+                    bool off)
+{
+   struct lima_d3dkmt_device *device = device_lookup(fd);
+   struct lima_d3dkmt_bo *bo;
+   M450KMT_STATUS status = (M450KMT_STATUS)0xC000000DL;
+
+   if (!device)
+      return -1;
+   mtx_lock(&device->lock);
+   bo = bo_lookup(device, handle);
+   if (bo)
+      status = off ? m450kmt_overlay_off(device->kmt, &bo->kmt)
+                   : m450kmt_overlay(device->kmt, &bo->kmt, pitch, width, height, x, y);
+   mtx_unlock(&device->lock);
+   return M450KMT_OK(status) ? 0 : -1;
+}
+
 uint32_t
 lima_d3dkmt_bo_allocation(int fd, uint32_t handle)
 {
@@ -434,8 +479,15 @@ lima_d3dkmt_bo_map(int fd, uint32_t handle)
    mtx_lock(&device->lock);
    bo = bo_lookup(device, handle);
    if (bo) {
-      if (!bo->mapped && M450KMT_OK(m450kmt_bo_map(device->kmt, &bo->kmt, &cpu)))
-         bo->mapped = true;
+      if (!bo->mapped) {
+         M450KMT_STATUS map_status = m450kmt_bo_map(device->kmt, &bo->kmt, &cpu);
+
+         if (M450KMT_OK(map_status))
+            bo->mapped = true;
+         else
+            fprintf(stderr, "lima d3dkmt: map of handle %u (%u bytes) failed 0x%08x\n", handle, bo->size,
+                    (unsigned)map_status);
+      }
       if (bo->mapped)
          cpu = bo->kmt.CpuVa;
    }
@@ -489,6 +541,7 @@ ioctl_gem_create(struct lima_d3dkmt_device *device, struct drm_lima_gem_create *
 {
    struct lima_d3dkmt_bo *bo;
    uint32_t handle, size, va;
+   M450KMT_STATUS kmt_status;
 
    if (req->pad || !req->size || (req->flags & ~LIMA_BO_FLAG_HEAP))
       return EINVAL;
@@ -499,6 +552,7 @@ ioctl_gem_create(struct lima_d3dkmt_device *device, struct drm_lima_gem_create *
    mtx_lock(&device->lock);
    handle = bo_alloc_handle(device);
    if (!handle) {
+      fprintf(stderr, "lima d3dkmt: gem_create %u bytes: out of BO handles\n", size);
       mtx_unlock(&device->lock);
       return ENOMEM;
    }
@@ -506,6 +560,7 @@ ioctl_gem_create(struct lima_d3dkmt_device *device, struct drm_lima_gem_create *
 
    va = lima_va_alloc(&device->va, size);
    if (!va) {
+      fprintf(stderr, "lima d3dkmt: gem_create %u bytes: out of GPU virtual address space\n", size);
       mtx_unlock(&device->lock);
       return ENOMEM;
    }
@@ -520,7 +575,8 @@ ioctl_gem_create(struct lima_d3dkmt_device *device, struct drm_lima_gem_create *
          return ENOMEM;
       }
       p->consumed = true;
-   } else if (!M450KMT_OK(m450kmt_bo_create(device->kmt, size, &bo->kmt))) {
+   } else if (!M450KMT_OK(kmt_status = m450kmt_bo_create(device->kmt, size, &bo->kmt))) {
+      fprintf(stderr, "lima d3dkmt: gem_create %u bytes: kernel allocation failed 0x%08x\n", size, (unsigned)kmt_status);
       lima_va_free(&device->va, va, size);
       mtx_unlock(&device->lock);
       return ENOMEM;
@@ -530,6 +586,7 @@ ioctl_gem_create(struct lima_d3dkmt_device *device, struct drm_lima_gem_create *
    bo->va = va;
    bo->size = size;
    bo->flags = req->flags;
+   bo->persistent = !device->ctx_seen;
    bo->mapped = false;
    bo->last_access = 0;
    bo->last_write = 0;
@@ -659,6 +716,7 @@ ioctl_ctx(struct lima_d3dkmt_device *device, uint32_t *id, bool create)
       for (uint32_t i = 0; i < LIMA_D3DKMT_MAX_CTX; i++) {
          if (!device->ctx_used[i]) {
             device->ctx_used[i] = true;
+            device->ctx_seen = true;
             *id = i + 1;
             error = 0;
             break;
@@ -696,6 +754,7 @@ submit_locked(struct lima_d3dkmt_device *device, const struct drm_lima_gem_submi
    uint64_t seq = device->seq + 1;
    const M450KMT_BO *fence = &device->fences[seq % LIMA_D3DKMT_FENCE_SLOTS];
    M450KMT_STATUS status;
+   uint32_t nr_maps;
 
    if (req->out_sync) {
       if (req->out_sync > LIMA_D3DKMT_MAX_SYNCOBJ || !device->syncobjs[req->out_sync - 1].used)
@@ -719,6 +778,27 @@ submit_locked(struct lima_d3dkmt_device *device, const struct drm_lima_gem_submi
       maps[i].Size = bo->size;
    }
 
+   nr_maps = req->nr_bos;
+   for (uint32_t b = 0; b < device->bo_count && nr_maps < M450PACK_MAX_MAPPINGS; b++) {
+      struct lima_d3dkmt_bo *bo = &device->bos[b];
+      bool listed = false;
+
+      /* Linux keeps every BO of a context mapped in its GPU VM, and lima relies on it: the PP reads the depth buffer
+       * and the GP reads pp_buffer without either being listed. Map every live BO read-only next to the listed ones. */
+      if (!bo->used)
+         continue;
+      for (uint32_t i = 0; i < req->nr_bos; i++)
+         listed |= bos[i].handle == b + 1;
+      if (listed)
+         continue;
+      maps[nr_maps].Bo = &bo->kmt;
+      maps[nr_maps].Flags = M450PACK_MAP_READ;
+      maps[nr_maps].GpuVa = bo->va;
+      maps[nr_maps].Offset = 0;
+      maps[nr_maps].Size = bo->size;
+      nr_maps++;
+   }
+
    if (req->pipe == LIMA_PIPE_GP) {
       const struct drm_lima_gp_frame *gp = frame;
       M450PACK_GP_JOB job = {0};
@@ -731,7 +811,7 @@ submit_locked(struct lima_d3dkmt_device *device, const struct drm_lima_gem_submi
             out->seq = device->seq;
          return 0;
       }
-      status = m450kmt_submit_gp(device->kmt, &job, maps, req->nr_bos, fence);
+      status = m450kmt_submit_gp(device->kmt, &job, maps, nr_maps, fence);
    } else {
       const struct drm_lima_m450_pp_frame *pp = frame;
       M450PACK_PP_JOB job = {0};
@@ -743,13 +823,23 @@ submit_locked(struct lima_d3dkmt_device *device, const struct drm_lima_gem_submi
          return EINVAL;
 
       job.PpCount = pp->num_pp;
+      if (getenv("LIMA_D3DKMT_FLIPDBG")) {
+         static int logged;
+         if (logged++ < 3) {
+            FILE *lf = fopen("C:\\Windows\\Temp\\ppdbg.txt", "a");
+            if (lf) {
+               fprintf(lf, "pp job: num_pp %u, device PpCount %u\n", pp->num_pp, (unsigned)device->info.PpCount);
+               fclose(lf);
+            }
+         }
+      }
       memcpy(job.Frame, pp->frame, sizeof(job.Frame));
       memcpy(job.Wb, pp->wb, sizeof(job.Wb));
       for (uint32_t i = 0; i < pp->num_pp; i++) {
          job.PlbuArray[i] = pp->plbu_array_address[i];
          job.Stack[i] = pp->fragment_stack_address[i];
       }
-      status = m450kmt_submit_pp(device->kmt, &job, maps, req->nr_bos, fence);
+      status = m450kmt_submit_pp(device->kmt, &job, maps, nr_maps, fence);
    }
 
    if (!M450KMT_OK(status))
@@ -815,9 +905,66 @@ ioctl_gem_submit(struct lima_d3dkmt_device *device, const struct drm_lima_gem_su
    return error;
 }
 
+/* LIMA_D3DKMT_PROF=1: every 200 submits append the time spent in the kernel interface to C:\\Windows\\Temp\\lima_prof.txt. */
+static struct {
+   double submit_ms, wait_ms, other_ms, syncwait_ms;
+   unsigned submits, waits, others, syncwaits;
+   LARGE_INTEGER window_start;
+} prof;
+
+static bool
+prof_enabled(void)
+{
+   static int enabled = -1;
+
+   if (enabled < 0)
+      enabled = getenv("LIMA_D3DKMT_PROF") != NULL;
+   return enabled == 1;
+}
+
+static void
+prof_add(unsigned long request, LARGE_INTEGER a, LARGE_INTEGER b, bool is_syncwait)
+{
+   LARGE_INTEGER f;
+   double ms;
+
+   QueryPerformanceFrequency(&f);
+   ms = (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart;
+   if (is_syncwait) {
+      prof.syncwait_ms += ms;
+      prof.syncwaits++;
+   } else if (request == DRM_IOCTL_LIMA_GEM_SUBMIT) {
+      prof.submit_ms += ms;
+      prof.submits++;
+   } else if (request == DRM_IOCTL_LIMA_GEM_WAIT) {
+      prof.wait_ms += ms;
+      prof.waits++;
+   } else {
+      prof.other_ms += ms;
+      prof.others++;
+   }
+   if (!prof.window_start.QuadPart)
+      prof.window_start = a;
+   if (prof.submits >= 200) {
+      FILE *lf = fopen("C:\\Windows\\Temp\\lima_prof.txt", "a");
+
+      if (lf) {
+         double total = (b.QuadPart - prof.window_start.QuadPart) * 1000.0 / f.QuadPart;
+
+         fprintf(lf, "window %.0f ms: submit %u x %.3f ms = %.1f, gem_wait %u = %.1f, syncobj_wait %u = %.1f, other %u = %.1f\n",
+                 total, prof.submits, prof.submit_ms / prof.submits, prof.submit_ms, prof.waits, prof.wait_ms,
+                 prof.syncwaits, prof.syncwait_ms, prof.others, prof.other_ms);
+         fclose(lf);
+      }
+      memset(&prof, 0, sizeof(prof));
+   }
+}
+
 int
 lima_d3dkmt_ioctl(int fd, unsigned long request, void *arg)
 {
+   LARGE_INTEGER prof_a, prof_b;
+
    struct lima_d3dkmt_device *device = device_lookup(fd);
    int error;
 
@@ -826,6 +973,8 @@ lima_d3dkmt_ioctl(int fd, unsigned long request, void *arg)
       return -1;
    }
 
+   if (prof_enabled())
+      QueryPerformanceCounter(&prof_a);
    if (request == DRM_IOCTL_LIMA_GET_PARAM)
       error = ioctl_get_param(device, arg);
    else if (request == DRM_IOCTL_LIMA_GEM_CREATE)
@@ -847,6 +996,10 @@ lima_d3dkmt_ioctl(int fd, unsigned long request, void *arg)
    else
       error = ENOSYS;
 
+   if (prof_enabled()) {
+      QueryPerformanceCounter(&prof_b);
+      prof_add(request, prof_a, prof_b, false);
+   }
    if (error) {
       errno = error;
       return -1;
@@ -903,16 +1056,23 @@ lima_d3dkmt_syncobj_wait(int fd, const uint32_t *handles, unsigned count, int64_
    struct lima_d3dkmt_device *device = device_lookup(fd);
    bool wait_all = flags & LIMA_D3DKMT_SYNCOBJ_WAIT_ALL;
    int result = -ETIME;
+   LARGE_INTEGER wa, wb;
 
    if (!device || !handles || !count)
       return -EINVAL;
 
+   if (prof_enabled())
+      QueryPerformanceCounter(&wa);
    for (unsigned i = 0; i < count; i++) {
       uint64_t seq;
       int status = syncobj_seq(device, handles[i], &seq);
 
       if (!status)
          status = device_wait_seq(device, seq, abs_timeout_ns);
+      if (prof_enabled()) {
+         QueryPerformanceCounter(&wb);
+         prof_add(0, wa, wb, true);
+      }
       if (status)
          return status;
       if (first && (wait_all ? i + 1 == count : i == 0))
@@ -1031,9 +1191,21 @@ lima_d3dkmt_sync_wait(int sync_fd, int timeout_ms)
    else
       abs_timeout = os_time_get_nano() + (int64_t)timeout_ms * 1000000;
 
-   if (device_wait_seq(device, seq, abs_timeout)) {
-      errno = ETIME;
-      return -1;
+   {
+      LARGE_INTEGER wa, wb;
+      int werr;
+
+      if (prof_enabled())
+         QueryPerformanceCounter(&wa);
+      werr = device_wait_seq(device, seq, abs_timeout);
+      if (prof_enabled()) {
+         QueryPerformanceCounter(&wb);
+         prof_add(0, wa, wb, true);
+      }
+      if (werr) {
+         errno = ETIME;
+         return -1;
+      }
    }
    return 0;
 }

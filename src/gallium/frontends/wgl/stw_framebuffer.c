@@ -912,31 +912,34 @@ wait_swap_interval(struct stw_framebuffer *fb, int interval)
 {
    /* Note: all time variables here are in units of microseconds */
    int64_t cur_time = os_time_get_nano() / 1000;
+   int64_t target = cur_time;
 
    if (fb->prev_swap_time != 0) {
-      /* Compute time since previous swap */
       int64_t delta = cur_time - fb->prev_swap_time;
-      int64_t min_swap_period =
-         1.0e6 / stw_dev->refresh_rate * interval;
+      int64_t min_swap_period = 1.0e6 / stw_dev->refresh_rate * interval;
 
-      /* If time since last swap is less than wait period, wait.
-       * Note that it's possible for the delta to be negative because of
-       * rollover.  See https://bugs.freedesktop.org/show_bug.cgi?id=102241
-       */
-      if ((delta >= 0) && (delta < min_swap_period)) {
-         float fudge = 1.75f;  /* emperical fudge factor */
-         int64_t wait = (min_swap_period - delta) * fudge;
-         os_time_sleep(wait);
+      /* The wait ends exactly one period after the previous swap. The system timer ticks every 15.6 ms, so a sleep
+       * overshoots by up to a tick (and the old 1.75 factor made it worse); yield the processor until the moment
+       * instead. A negative delta (rollover) is not waited for. */
+      if (delta >= 0 && delta < min_swap_period) {
+         target = fb->prev_swap_time + min_swap_period;
+         while ((int64_t)(os_time_get_nano() / 1000) < target) {
+            if (target - (int64_t)(os_time_get_nano() / 1000) > 4000)
+               SwitchToThread();
+            else
+               YieldProcessor();
+         }
       }
    }
 
-   fb->prev_swap_time = cur_time;
+   fb->prev_swap_time = target;
 }
 
 BOOL
 stw_framebuffer_swap_locked(HDC hdc, struct stw_framebuffer *fb)
 {
    struct stw_context *ctx = stw_current_context();
+
    if (!(fb->pfi->pfd.dwFlags & PFD_DOUBLEBUFFER)) {
       fb->swap_hint_valid = false;
       stw_framebuffer_unlock(fb);

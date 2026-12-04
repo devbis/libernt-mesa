@@ -16,6 +16,9 @@ struct pipe_screen_config;
 struct pipe_context;
 struct pipe_resource;
 
+/* Lets lima create desktop-sized display targets linear when LIMA_D3DKMT_FLIP=1 (called once per screen). */
+void lima_d3dkmt_install_flip_hook(void);
+
 struct pipe_screen *lima_d3dkmt_screen_create(const struct pipe_screen_config *config);
 
 /* Copies the resource to hdc through a CPU map; the miniport has no scanout path yet. */
@@ -66,6 +69,9 @@ bool lima_d3dkmt_runtime_set_data(int fd, const void *data, uint32_t size);
 bool lima_d3dkmt_runtime_open_begin(int fd, void *runtime_resource, uint32_t allocation, uint32_t size);
 bool lima_d3dkmt_runtime_end(int fd);
 uint32_t lima_d3dkmt_bo_allocation(int fd, uint32_t handle);
+int lima_d3dkmt_flip(int fd, uint32_t handle, uint32_t pitch, uint32_t width, uint32_t height, bool restore);
+int lima_d3dkmt_overlay(int fd, uint32_t handle, uint32_t pitch, uint32_t width, uint32_t height, uint32_t x, uint32_t y,
+                        bool off);
 bool lima_d3dkmt_rebind(int fd, const uint32_t *handles, void *const *runtime_resources, unsigned count);
 void *lima_d3dkmt_runtime_context(int fd);
 
