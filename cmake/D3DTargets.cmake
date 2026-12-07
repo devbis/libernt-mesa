@@ -173,7 +173,7 @@ if(MESA_LIBERNT_SOURCE_DIR)
         llvmpipe
         ${MESA_LLVM_LIBRARIES}
         "-pthread"
-        "-lntdll"
+        ${MESA_NTDLL_LIBS}
         "-lpsapi")
     target_link_libraries(softgpud3d PRIVATE
         "-static-libgcc"
@@ -267,7 +267,7 @@ if(MESA_LIBERNT_SOURCE_DIR)
         llvmpipe
         ${MESA_LLVM_LIBRARIES}
         "-pthread"
-        "-lntdll"
+        ${MESA_NTDLL_LIBS}
         "-lpsapi"
         "-static-libgcc"
         "-static-libstdc++"

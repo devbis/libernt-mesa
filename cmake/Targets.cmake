@@ -2188,7 +2188,7 @@ if(NOT MESA_LLVMPIPE)
 endif()
 if(MESA_LLVMPIPE)
     target_link_libraries(mesa_gallium PRIVATE
-        "-lntdll"
+        ${MESA_NTDLL_LIBS}
         "-lpsapi"
     )
 endif()
