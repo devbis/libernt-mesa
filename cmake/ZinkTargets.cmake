@@ -165,7 +165,7 @@ target_link_libraries(d3d10zink PRIVATE
     "-static-libstdc++"
     "-pthread"
     ${MESA_LINK_LIBM}
-    "-lntdll"
+    ${MESA_NTDLL_LIBS}
     "-lkernel32"
     "-luser32"
     "-lgdi32"

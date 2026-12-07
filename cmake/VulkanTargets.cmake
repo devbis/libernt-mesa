@@ -234,7 +234,7 @@ target_link_libraries(vulkan_lvp PRIVATE
     "-pthread"
     ${MESA_LINK_LIBM}
     "-ladvapi32"
-    "-lntdll"
+    ${MESA_NTDLL_LIBS}
     "-lole32"
     "-lpsapi"
     "-lshell32"
