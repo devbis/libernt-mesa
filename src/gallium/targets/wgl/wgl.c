@@ -286,6 +286,47 @@ wgl_screen_create_by_name(HDC hDC, const char* driver, struct sw_winsys *winsys)
    return screen;
 }
 
+/*
+ * Per-application driver choice, so that a program taken from the Internet works without a launcher: the registry key
+ * HKLM\SOFTWARE\LiberNT\Mesa\Applications\<exe name> may hold a REG_SZ "Driver" (a GALLIUM_DRIVER value, for example
+ * "softpipe" for a program that needs more than the GPU can do). The GALLIUM_DRIVER environment variable wins.
+ */
+static bool
+wgl_app_driver_override(char *out, DWORD out_size)
+{
+   typedef LONG (WINAPI *open_fn)(HKEY, LPCSTR, DWORD, DWORD, PHKEY);
+   typedef LONG (WINAPI *query_fn)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+   typedef LONG (WINAPI *close_fn)(HKEY);
+   char path[MAX_PATH], key[MAX_PATH + 48];
+   HMODULE advapi = LoadLibraryA("advapi32.dll");
+   const char *name;
+   open_fn reg_open;
+   query_fn reg_query;
+   close_fn reg_close;
+   DWORD type = 0, size = out_size;
+   HKEY hkey;
+   bool found = false;
+
+   if (!advapi || !GetModuleFileNameA(NULL, path, sizeof(path)))
+      return false;
+   reg_open = (open_fn)GetProcAddress(advapi, "RegOpenKeyExA");
+   reg_query = (query_fn)GetProcAddress(advapi, "RegQueryValueExA");
+   reg_close = (close_fn)GetProcAddress(advapi, "RegCloseKey");
+   if (!reg_open || !reg_query || !reg_close)
+      return false;
+   name = strrchr(path, '\\');
+   name = name ? name + 1 : path;
+   snprintf(key, sizeof(key), "SOFTWARE\\LiberNT\\Mesa\\Applications\\%s", name);
+   if (reg_open(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+      if (reg_query(hkey, "Driver", NULL, &type, (LPBYTE)out, &size) == ERROR_SUCCESS && type == REG_SZ && size > 1) {
+         out[out_size - 1] = 0;
+         found = true;
+      }
+      reg_close(hkey);
+   }
+   return found;
+}
+
 static struct pipe_screen *
 wgl_screen_create(HDC hDC)
 {
@@ -296,8 +337,18 @@ wgl_screen_create(HDC hDC)
    if (!winsys)
       return NULL;
 
+   char app_driver[32] = "";
+   const char *forced_driver = debug_get_option("GALLIUM_DRIVER", "");
+
+   if (!forced_driver[0] && wgl_app_driver_override(app_driver, sizeof(app_driver)))
+      forced_driver = app_driver;
+
+   /* softpipe is gone from this tree; per-application entries written for it now get the software rasterizer that remains */
+   if (!strcmp(forced_driver, "softpipe"))
+      forced_driver = "llvmpipe";
+
    const char *const drivers[] = {
-      debug_get_option("GALLIUM_DRIVER", ""),
+      forced_driver,
 #ifdef GALLIUM_V3D
       sw_only ? "" : "v3d",
 #endif
