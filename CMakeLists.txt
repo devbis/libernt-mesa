@@ -37,6 +37,12 @@ if(NOT MESA_WGL_DLL_NAME MATCHES "^[A-Za-z0-9_-]+$")
 endif()
 set(MESA_LIBERNT_SOURCE_DIR "" CACHE PATH "LiberNT source tree providing KMT and zlib headers")
 set(MESA_LIBERNT_BUILD_DIR "" CACHE PATH "LiberNT Release build providing KMT and zlib archives")
+# ARM64EC images must reach the variadic ntdll exports (_snprintf, sprintf, ...) through ntdll_chpe: listing its import
+# library first makes it win over -lntdll, which would bind them to the native ABI.
+set(MESA_NTDLL_LIBS "-lntdll")
+if(MESA_ARCH STREQUAL "arm64ec")
+    set(MESA_NTDLL_LIBS "${MESA_LIBERNT_BUILD_DIR}/dll/ntdll/CMakeFiles/libntdll_chpe.dir/libntdll_chpe.a" "-lntdll")
+endif()
 # A LiberNT tree older than this interface passes the MESA_REACTOS_ names.
 foreach(_mesa_name SDK SOURCE_DIR BUILD_DIR)
     if(DEFINED MESA_REACTOS_${_mesa_name} AND NOT MESA_LIBERNT_${_mesa_name})
