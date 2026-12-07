@@ -90,7 +90,7 @@ target_link_libraries(vulkan_dzn PRIVATE
     ${MESA_LINK_LIBM}
     "-lversion"
     "-ladvapi32"
-    "-lntdll"
+    ${MESA_NTDLL_LIBS}
     "-lole32"
     "-lpsapi"
     "-lshell32"

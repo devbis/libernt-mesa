@@ -190,7 +190,7 @@ if(MESA_LIBERNT_SOURCE_DIR)
         "-lversion"
         "-lole32"
         "-luuid"
-        "-lntdll"
+        ${MESA_NTDLL_LIBS}
         "-lkernel32"
         "-luser32"
         "-lgdi32"
