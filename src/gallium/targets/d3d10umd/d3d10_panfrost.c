@@ -65,6 +65,7 @@ struct pipe_resource *d3d10_open_resource(struct pipe_screen *screen, const stru
                                           const D3D10DDIARG_OPENRESOURCE *open_resource, void *runtime_resource,
                                           D3DKMT_HANDLE *allocation);
 void *d3d10_get_present_context(struct pipe_screen *screen);
+void d3d10_finish_present(struct pipe_context *pipe);
 UINT d3d10_get_pipeline_support_caps(void);
 bool d3d10_rotate_resource_identities(struct pipe_context *pipe, struct pipe_resource *const *resources,
                                       void *const *runtime_resources, unsigned count);
@@ -281,6 +282,12 @@ void *
 d3d10_get_present_context(struct pipe_screen *screen)
 {
    return panfrost_d3dkmt_present_context(screen);
+}
+
+void
+d3d10_finish_present(struct pipe_context *pipe)
+{
+   (void)pipe;
 }
 
 /* TODO: 10.0 requires geometry shaders, which Panfrost lacks; the DDI has no lower level, so GS creation reports unsupported and draws with a GS bound are skipped. */
