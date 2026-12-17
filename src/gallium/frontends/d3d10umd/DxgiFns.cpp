@@ -234,6 +234,8 @@ _RotateResourceIdentities( DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *RotateResour
                 resources[i]->runtime_resource)
             return E_INVALIDARG;
       }
+      if (resources[i]->srvs_head)
+         return DXGI_ERROR_UNSUPPORTED;
       for (UINT subresource = 0;
            resources[i]->transfers &&
            subresource < resources[i]->NumSubResources;
