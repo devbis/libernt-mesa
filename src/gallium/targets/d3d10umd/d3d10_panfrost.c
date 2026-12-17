@@ -340,9 +340,6 @@ d3d10_rotate_resource_identities(struct pipe_context *pipe, struct pipe_resource
    for (unsigned i = 0; i < count; i++) {
       if (!resources[i] || !runtime_resources[i] || resources[i]->screen != pipe->screen)
          return false;
-      /* TODO: sampler view descriptors embed the GPU address, so sampled back buffers cannot rotate. */
-      if (resources[i]->bind & PIPE_BIND_SAMPLER_VIEW)
-         return false;
       for (unsigned j = 0; j < i; j++) {
          if (resources[j] == resources[i] || runtime_resources[j] == runtime_resources[i] ||
              !mali_identity_compatible(pan_resource(resources[j]), pan_resource(resources[i])))
