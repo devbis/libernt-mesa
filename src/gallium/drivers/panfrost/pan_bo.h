@@ -85,6 +85,9 @@ struct panfrost_bo {
 
    uint32_t flags;
 
+   /* Scratch memory of a pool or batch, never a resource: it stays cached for reuse even when the BO cache is off. */
+   bool internal;
+
    /* Combination of PAN_BO_ACCESS_{READ,WRITE} flags encoding pending
     * GPU accesses to this BO. Useful to avoid calling the WAIT_BO ioctl
     * when the BO is idle.
