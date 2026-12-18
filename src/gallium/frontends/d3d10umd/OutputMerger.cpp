@@ -1050,6 +1050,8 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
  * ----------------------------------------------------------------------
  */
 
+static bool BindDepthStencilState(Device *pDevice);
+
 void APIENTRY
 SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
                  __in_ecount (NumViews)
@@ -1092,6 +1094,8 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
    UpdateFramebufferSize(pDevice);
 
    BindFramebuffer(pDevice);
+   if (!BindDepthStencilState(pDevice))
+      SetError(hDevice, E_OUTOFMEMORY);
 }
 
 
@@ -1335,6 +1339,10 @@ DestroyDepthStencilState(D3D10DDI_HDEVICE hDevice,                         // IN
    struct pipe_context *pipe = CastPipeContext(hDevice);
    DepthStencilState *pDepthStencilState = CastDepthStencilState(hDepthStencilState);
 
+   Device *pDevice = CastDevice(hDevice);
+
+   if (pDevice->app_depth_stencil_state == pDepthStencilState->handle)
+      pDevice->app_depth_stencil_state = NULL;
    pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle);
 }
 
@@ -1348,6 +1356,35 @@ DestroyDepthStencilState(D3D10DDI_HDEVICE hDevice,                         // IN
  *
  * ----------------------------------------------------------------------
  */
+
+/*
+ * Binds the application's depth-stencil state, or one with depth and stencil disabled while there is no
+ * depth-stencil view to test against.
+ */
+static bool
+BindDepthStencilState(Device *pDevice)
+{
+   struct pipe_context *pipe = pDevice->pipe;
+   void *state = pDevice->app_depth_stencil_state;
+
+   if (!state)
+      return true;
+   if (!pDevice->fb.zsbuf.texture) {
+      if (!pDevice->no_zs_depth_stencil_state) {
+         struct pipe_depth_stencil_alpha_state off;
+
+         memset(&off, 0, sizeof off);
+         pDevice->no_zs_depth_stencil_state =
+            pipe->create_depth_stencil_alpha_state(pipe, &off);
+         if (!pDevice->no_zs_depth_stencil_state)
+            return false;
+      }
+      state = pDevice->no_zs_depth_stencil_state;
+   }
+   pipe->bind_depth_stencil_alpha_state(pipe, state);
+   return true;
+}
+
 
 void APIENTRY
 SetDepthStencilState(D3D10DDI_HDEVICE hDevice,           // IN
@@ -1383,6 +1420,10 @@ SetDepthStencilState(D3D10DDI_HDEVICE hDevice,           // IN
    psr.ref_value[0] = StencilRef;
    psr.ref_value[1] = StencilRef;
 
-   pipe->bind_depth_stencil_alpha_state(pipe, state);
+   pDevice->app_depth_stencil_state = state;
+   if (!BindDepthStencilState(pDevice)) {
+      SetError(hDevice, E_OUTOFMEMORY);
+      return;
+   }
    pipe->set_stencil_ref(pipe, psr);
 }

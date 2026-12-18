@@ -1090,6 +1090,10 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
 
    if (pDevice->default_blend_state)
       pipe->delete_blend_state(pipe, pDevice->default_blend_state);
+   if (pDevice->no_zs_depth_stencil_state) {
+      pipe->delete_depth_stencil_alpha_state(pipe, pDevice->no_zs_depth_stencil_state);
+      pDevice->no_zs_depth_stencil_state = NULL;
+   }
    if (pDevice->default_depth_stencil_state) {
       pipe->delete_depth_stencil_alpha_state(
          pipe, pDevice->default_depth_stencil_state);
