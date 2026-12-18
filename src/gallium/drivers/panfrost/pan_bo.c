@@ -263,7 +263,7 @@ panfrost_bo_cache_put(struct panfrost_bo *bo)
 {
    struct panfrost_device *dev = bo->dev;
 
-   if (bo->flags & PAN_BO_SHARED || dev->debug & PAN_DBG_NO_CACHE)
+   if (bo->flags & PAN_BO_SHARED || (dev->debug & PAN_DBG_NO_CACHE && !bo->internal))
       return false;
 
    /* Must be first */
@@ -415,6 +415,7 @@ panfrost_bo_create(struct panfrost_device *dev, size_t size, uint32_t flags,
    }
 
    p_atomic_set(&bo->refcnt, 1);
+   bo->internal = false;
 
    if (dev->debug & (PAN_DBG_TRACE | PAN_DBG_SYNC)) {
       if (flags & PAN_BO_INVISIBLE)

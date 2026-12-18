@@ -40,6 +40,7 @@ panfrost_pool_alloc_backing(struct panfrost_pool *pool, size_t bo_sz)
       panfrost_bo_create(pool->dev, bo_sz, pool->create_flags, pool->label);
    if (!bo)
       return NULL;
+   bo->internal = true;
 
    if (pool->owned) {
       util_dynarray_append(&pool->bos, bo);
