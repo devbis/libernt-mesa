@@ -125,6 +125,11 @@ struct Device
    void *default_blend_state;
    BlendState *bound_blend;
    void *default_depth_stencil_state;
+   /* The depth-stencil state the application set, and the variant with depth and stencil off that is bound instead
+    * while no depth-stencil view is: D3D passes every fragment then, but a gallium driver tests against the
+    * (absent) buffer and, with the default LESS, discards all of them. */
+   void *app_depth_stencil_state;
+   void *no_zs_depth_stencil_state;
    void *default_rasterizer_state;
    void *default_rasterizer_variants[D3D10UMD_MAX_STREAMS][2][2][PIPE_MAX_CLIP_PLANES + 1];
    struct pipe_rasterizer_state default_rasterizer_desc;
