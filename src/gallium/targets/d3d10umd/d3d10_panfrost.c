@@ -357,3 +357,15 @@ d3d10_rotate_resource_identities(struct pipe_context *pipe, struct pipe_resource
    mali_swap_identity(pan_resource(resources[count - 1]), &first_identity);
    return true;
 }
+
+void
+d3d10_destroy_resource(struct pipe_context *pipe,
+                       struct pipe_resource *resource);
+
+void
+d3d10_destroy_resource(struct pipe_context *pipe,
+                       struct pipe_resource *resource)
+{
+   (void)pipe;
+   (void)resource;
+}
