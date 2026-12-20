@@ -5,6 +5,9 @@
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */
 
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
 #include <windows.h>
 
 #include "panfrost_d3dkmt_public.h"
@@ -50,7 +53,16 @@ panfrost_d3dkmt_create(struct pan_kmod_dev *kmod_dev, const struct pipe_screen_c
 struct pipe_screen *
 panfrost_d3dkmt_screen_create(const struct pipe_screen_config *config)
 {
-   struct pan_kmod_dev *kmod_dev = pan_d3dkmt_kmod_dev_create(NULL);
+   struct pan_kmod_dev *kmod_dev;
+
+   /*
+    * Panfrost reports GLSL 330 (OpenGL 3.3) only with its "gl3" debug flag, and reads the flag while the screen is
+    * created. The OpenGL ICD wants 3.3, so enable it unless the user chose PAN_MESA_DEBUG explicitly.
+    */
+   if (!getenv("PAN_MESA_DEBUG"))
+      _putenv_s("PAN_MESA_DEBUG", "gl3");
+
+   kmod_dev = pan_d3dkmt_kmod_dev_create(NULL);
 
    if (!kmod_dev)
       return NULL;
@@ -157,6 +169,82 @@ panfrost_d3dkmt_rebind_runtime_resources(struct pipe_screen *screen, struct pipe
    return pan_d3dkmt_kmod_rebind(panfrost_d3dkmt_kmod(screen), bos, runtime_resources, count);
 }
 
+/* Same layout as struct mali_shared_blob in targets/d3d10umd/d3d10_panfrost.c: what malid3d.dll's OpenResource reads back. */
+struct panfrost_shared_blob {
+   uint32_t version;
+   uint32_t dimension;
+   uint32_t usage;
+   uint32_t bind_flags;
+   uint32_t misc_flags;
+   uint32_t format;
+   uint32_t width;
+   uint32_t height;
+   uint32_t pitch;
+};
+
+#define PAN_SHARED_BLOB_VERSION        1
+#define PAN_DDI_RESOURCE_TEXTURE2D     3
+#define PAN_DDI_BIND_SHADER_RESOURCE   0x08
+#define PAN_DDI_BIND_RENDER_TARGET     0x20
+#define PAN_DDI_RESOURCE_MISC_SHARED   0x02
+#define PAN_DXGI_B8G8R8A8_UNORM        87
+#define PAN_SHARED_PITCH_ALIGN         64
+
+struct pipe_resource *
+panfrost_d3dkmt_create_shared_texture(struct pipe_screen *screen, const struct pipe_resource *templ,
+                                      uint32_t *global_share)
+{
+   struct panfrost_shared_blob blob = {0};
+   struct pipe_resource layout;
+   struct pipe_resource *resource;
+   struct pan_kmod_dev *kmod;
+   uint32_t pitch;
+   bool consumed;
+
+   if (global_share)
+      *global_share = 0;
+   if (!screen || !templ || !global_share || templ->target != PIPE_TEXTURE_2D ||
+       (templ->format != PIPE_FORMAT_B8G8R8A8_UNORM && templ->format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
+       templ->last_level || templ->array_size != 1 || templ->depth0 != 1 || templ->nr_samples > 1 ||
+       !templ->width0 || !templ->height0)
+      return NULL;
+
+   kmod = panfrost_d3dkmt_kmod(screen);
+   pitch = align(templ->width0 * 4, PAN_SHARED_PITCH_ALIGN);
+   blob.version = PAN_SHARED_BLOB_VERSION;
+   blob.dimension = PAN_DDI_RESOURCE_TEXTURE2D;
+   blob.bind_flags = PAN_DDI_BIND_SHADER_RESOURCE | PAN_DDI_BIND_RENDER_TARGET;
+   blob.misc_flags = PAN_DDI_RESOURCE_MISC_SHARED;
+   blob.format = PAN_DXGI_B8G8R8A8_UNORM;
+   blob.width = templ->width0;
+   blob.height = templ->height0;
+   blob.pitch = pitch;
+   if (!pan_d3dkmt_kmod_share_begin(kmod, templ->width0, templ->height0, &blob, sizeof(blob)))
+      return NULL;
+
+   layout = *templ;
+   layout.bind &= ~(PIPE_BIND_SCANOUT | PIPE_BIND_CURSOR);
+   layout.bind |= PIPE_BIND_LINEAR | PIPE_BIND_SHARED;
+   resource = screen->resource_create(screen, &layout);
+   consumed = pan_d3dkmt_kmod_runtime_end(kmod);
+   if (!resource)
+      return NULL;
+
+   /* The description promises a linear layout with this pitch; anything else is unusable for the other side. */
+   if (consumed && pan_resource(resource)->bo && pan_resource(resource)->bo->kmod_bo &&
+       pan_resource(resource)->plane.layout.slices[0].tiled_or_linear.row_stride_B == pitch)
+      *global_share = pan_d3dkmt_kmod_bo_global_share(pan_resource(resource)->bo->kmod_bo);
+   if (!*global_share)
+      pipe_resource_reference(&resource, NULL);
+   return resource;
+}
+
+bool
+panfrost_d3dkmt_adapter_luid(struct pipe_screen *screen, uint32_t *low, int32_t *high)
+{
+   return screen && pan_d3dkmt_kmod_adapter_luid(panfrost_d3dkmt_kmod(screen), low, high);
+}
+
 void *
 panfrost_d3dkmt_present_context(struct pipe_screen *screen)
 {
@@ -184,6 +272,57 @@ panfrost_d3dkmt_present(struct pipe_context *ctx, struct pipe_resource *res, voi
    bmi.bmiHeader.biBitCount = 32;
    bmi.bmiHeader.biCompression = BI_RGB;
 
-   SetDIBitsToDevice((HDC)hdc, 0, 0, res->width0, res->height0, 0, 0, 0, res->height0, map, &bmi, DIB_RGB_COLORS);
+   /*
+    * Both SetDIBitsToDevice and StretchDIBits cost 5-8 ms for an 800x600 frame here. A BitBlt from a memory DC holding a
+    * DIB section takes the plain surface-to-surface path, so copy the frame into a cached DIB section and blit that.
+    */
+   {
+      static SRWLOCK lock = SRWLOCK_INIT;
+      static HDC mem_dc;
+      static HBITMAP dib, old_bitmap;
+      static uint8_t *dib_bits;
+      static unsigned dib_w, dib_h;
+      unsigned w = res->width0, h = res->height0, dib_stride = w * 4;
+      bool blitted = false;
+
+      AcquireSRWLockExclusive(&lock);
+      if (!mem_dc || dib_w != w || dib_h != h) {
+         if (dib) {
+            SelectObject(mem_dc, old_bitmap);
+            DeleteObject(dib);
+            dib = NULL;
+         }
+         if (!mem_dc)
+            mem_dc = CreateCompatibleDC((HDC)hdc);
+         if (mem_dc) {
+            BITMAPINFO dbmi = {0};
+
+            dbmi.bmiHeader.biSize = sizeof(dbmi.bmiHeader);
+            dbmi.bmiHeader.biWidth = w;
+            dbmi.bmiHeader.biHeight = -(LONG)h;
+            dbmi.bmiHeader.biPlanes = 1;
+            dbmi.bmiHeader.biBitCount = 32;
+            dbmi.bmiHeader.biCompression = BI_RGB;
+            dib = CreateDIBSection(mem_dc, &dbmi, DIB_RGB_COLORS, (void **)&dib_bits, NULL, 0);
+            if (dib) {
+               old_bitmap = SelectObject(mem_dc, dib);
+               dib_w = w;
+               dib_h = h;
+            }
+         }
+      }
+      if (dib && dib_bits) {
+         if (transfer->stride == dib_stride) {
+            memcpy(dib_bits, map, (size_t)dib_stride * h);
+         } else {
+            for (unsigned y = 0; y < h; y++)
+               memcpy(dib_bits + (size_t)y * dib_stride, map + (size_t)y * transfer->stride, dib_stride);
+         }
+         blitted = BitBlt((HDC)hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY) != 0;
+      }
+      ReleaseSRWLockExclusive(&lock);
+      if (!blitted)
+         SetDIBitsToDevice((HDC)hdc, 0, 0, w, h, 0, 0, 0, h, map, &bmi, DIB_RGB_COLORS);
+   }
    pipe_texture_unmap(ctx, transfer);
 }

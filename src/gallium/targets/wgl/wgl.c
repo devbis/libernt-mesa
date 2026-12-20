@@ -574,6 +574,19 @@ wgl_get_adapter_luid(struct pipe_screen* screen,
    HDC hDC,
    LUID* adapter_luid)
 {
+#ifdef GALLIUM_PANFROST
+   /* The Mali is render-only: DWM must see its LUID, not the display adapter's, to read the frames back itself. */
+   if (use_panfrost) {
+      uint32_t low;
+      int32_t high;
+
+      if (panfrost_d3dkmt_adapter_luid(screen, &low, &high)) {
+         adapter_luid->LowPart = low;
+         adapter_luid->HighPart = high;
+         return true;
+      }
+   }
+#endif
    (void)screen;
 #if defined(GALLIUM_LLVMPIPE) || defined(GALLIUM_SOFTPIPE)
    if (
@@ -1069,6 +1082,13 @@ wgl_shared_texture_create(struct pipe_screen *screen,
       return resource;
    }
 #endif
+#ifdef GALLIUM_PANFROST
+   if (use_panfrost) {
+      resource = panfrost_d3dkmt_create_shared_texture(screen, templ, &global_share);
+      *share = (HANDLE)(uintptr_t)global_share;
+      return resource;
+   }
+#endif
 #if defined(GALLIUM_LLVMPIPE) || defined(GALLIUM_SOFTPIPE)
    if (
 #ifdef GALLIUM_LLVMPIPE
@@ -1109,7 +1129,7 @@ wgl_signal_completion(struct pipe_screen *screen,
       return complete;
    }
 #endif
-#if defined(GALLIUM_LLVMPIPE) || defined(GALLIUM_SOFTPIPE)
+#if defined(GALLIUM_LLVMPIPE) || defined(GALLIUM_SOFTPIPE) || defined(GALLIUM_PANFROST)
    context->flush(context, &fence, PIPE_FLUSH_END_OF_FRAME);
    if (fence) {
       if (screen && screen->fence_finish)
@@ -1151,6 +1171,10 @@ wgl_present_region(struct pipe_screen *screen, struct pipe_context *ctx,
 static bool
 wgl_can_compose(void)
 {
+#ifdef GALLIUM_PANFROST
+   if (use_panfrost)
+      return true;
+#endif
 #ifdef GALLIUM_VC4
    if (use_vc4)
       return true;

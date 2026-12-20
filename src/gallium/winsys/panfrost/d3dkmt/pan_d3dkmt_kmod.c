@@ -9,6 +9,9 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <windows.h>
 
 #include "kmod/pan_kmod_backend.h"
 #include "pan_d3dkmt_kmod.h"
@@ -49,6 +52,7 @@ struct d3d_kmod_dev
    MALIKMT_DEVICE *kmt;
    bool runtime;
    struct d3d_pending pending;
+   DWORD share_thread; /* Non-runtime mode: only this thread's allocations may consume a pending share window. */
    simple_mtx_t lock;
    struct d3d_arena *arenas;
    struct d3d_va_set va;
@@ -90,11 +94,18 @@ d3d_arena_destroy(struct d3d_kmod_dev *dev, struct d3d_arena *arena)
 
 int pan_d3dkmt_kmod_wait_idle(struct pan_kmod_dev *pdev);
 
+static inline bool
+d3d_share_window_mine(const struct d3d_kmod_dev *dev)
+{
+   return !dev->runtime && d3d_pending_wants_create(&dev->pending) && dev->share_thread == GetCurrentThreadId();
+}
+
 static struct d3d_arena *
 d3d_arena_create(struct d3d_kmod_dev *dev, uint64_t size, bool exec, bool dedicated, bool shared)
 {
    const struct d3d_pending *pending = &dev->pending;
    bool runtime_resource = dev->runtime && d3d_pending_wants_create(pending);
+   bool dwm_share = d3d_share_window_mine(dev);
 
    struct d3d_arena *arena = calloc(1, sizeof(*arena));
    if (!arena)
@@ -125,6 +136,12 @@ d3d_arena_create(struct d3d_kmod_dev *dev, uint64_t size, bool exec, bool dedica
                                                 pending->has_surface ? &surface : NULL, (uint32_t)size,
                                                 pending->blob_size ? pending->blob : NULL, pending->blob_size,
                                                 &arena->bo)))
+         goto fail_va;
+      d3d_pending_consume(&dev->pending);
+   } else if (dwm_share) {
+      if (!pending->blob_size ||
+          !MALIKMT_OK(malikmt_bo_create_dwm_shared(dev->kmt, (uint32_t)size, pending->width, pending->height,
+                                                   pending->blob, pending->blob_size, &arena->bo, &arena->share)))
          goto fail_va;
       d3d_pending_consume(&dev->pending);
    } else if (shared && !dev->runtime) {
@@ -227,7 +244,7 @@ d3d_kmod_bo_alloc(struct pan_kmod_dev *pdev, struct pan_kmod_vm *exclusive_vm, u
    /* No exclusive VM means the BO may be exported, which needs an allocation of its own. */
    bool shareable = !exclusive_vm;
 
-   bool pending_resource = dev->runtime && d3d_pending_wants_create(&dev->pending);
+   bool pending_resource = (dev->runtime && d3d_pending_wants_create(&dev->pending)) || d3d_share_window_mine(dev);
 
    if (aligned < D3D_DEDICATED_MIN && !shareable && !pending_resource) {
       for (struct d3d_arena *it = dev->arenas; it; it = it->next) {
@@ -396,6 +413,25 @@ pan_d3dkmt_kmod_wait_idle(struct pan_kmod_dev *pdev)
 }
 
 /* Completion is in submission order, so waiting on a slot also covers every earlier sequence. */
+/* Requests a 1 ms system timer for the life of the process so that short sleeps are short. */
+static void
+d3d_request_timer_resolution(void)
+{
+   typedef LONG(NTAPI * set_res_fn)(ULONG, BOOLEAN, PULONG);
+   static bool done;
+   HMODULE ntdll;
+   set_res_fn set_res;
+   ULONG actual;
+
+   if (done)
+      return;
+   done = true;
+   ntdll = GetModuleHandleA("ntdll.dll");
+   set_res = ntdll ? (set_res_fn)(void *)GetProcAddress(ntdll, "NtSetTimerResolution") : NULL;
+   if (set_res)
+      (void)set_res(10000, TRUE, &actual); /* 100 ns units: 1 ms */
+}
+
 int
 pan_d3dkmt_kmod_wait_seq(struct pan_kmod_dev *pdev, uint64_t seq, int64_t timeout_ns)
 {
@@ -409,14 +445,29 @@ pan_d3dkmt_kmod_wait_seq(struct pan_kmod_dev *pdev, uint64_t seq, int64_t timeou
    if (done)
       return 0;
 
+   /*
+    * Timed waits poll the fence without blocking: the non-blocking probe is the one known to report completion
+    * correctly. Windows sleeps in whole timer ticks (15.6 ms by default, even for Sleep(1)), so a sleeping poll adds up to
+    * a tick of latency to every frame: the first part of a wait yields the processor instead, and only a long wait
+    * sleeps, at the 1 ms timer resolution requested at device creation. The deadline saturates so an effectively
+    * infinite timeout cannot overflow.
+    */
    if (timeout_ns > 0) {
-      int64_t deadline = os_time_get_nano() + timeout_ns;
+      int64_t now = os_time_get_nano();
+      int64_t deadline = timeout_ns > INT64_MAX - now ? INT64_MAX : now + timeout_ns;
+      int64_t spin_until = now + 3000000; /* 3 ms of yielding */
 
       for (;;) {
          status = malikmt_bo_wait(dev->kmt, &dev->fences[seq % D3D_FENCE_SLOTS], false);
-         if (status != MALIKMT_STATUS_BUSY || os_time_get_nano() >= deadline)
+         if (status != MALIKMT_STATUS_BUSY)
             break;
-         os_time_sleep(200);
+         now = os_time_get_nano();
+         if (now >= deadline)
+            break;
+         if (now < spin_until)
+            SwitchToThread();
+         else
+            Sleep(1);
       }
    } else {
       status = malikmt_bo_wait(dev->kmt, &dev->fences[seq % D3D_FENCE_SLOTS], timeout_ns != 0);
@@ -500,10 +551,28 @@ d3d_kmod_vm_query_state(UNUSED struct pan_kmod_vm *vm)
    return PAN_KMOD_VM_USABLE;
 }
 
+/*
+ * The job manager's WRITE_VALUE(SYSTEM_TIMESTAMP) job writes the SoC system counter. On this platform that is the same
+ * counter the NT kernel exposes as the performance counter, so the CPU-side timestamp and the tick rate come from it.
+ */
+static uint64_t
+d3d_timestamp_frequency(void)
+{
+   LARGE_INTEGER freq;
+
+   if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0)
+      return 24000000; /* Amlogic system counter */
+   return (uint64_t)freq.QuadPart;
+}
+
 static uint64_t
 d3d_kmod_query_timestamp(UNUSED const struct pan_kmod_dev *dev)
 {
-   return 0;
+   LARGE_INTEGER now;
+
+   if (!QueryPerformanceCounter(&now))
+      return 0;
+   return (uint64_t)now.QuadPart;
 }
 
 static void
@@ -517,6 +586,22 @@ pan_d3dkmt_kmod_bo_cpu(struct pan_kmod_bo *pbo)
    struct d3d_kmod_bo *bo = to_d3d_bo(pbo);
 
    return (uint8_t *)bo->arena->bo.CpuVa + (uint64_t)bo->first_page * D3D_PAGE_SIZE;
+}
+
+/*
+ * Pages the GPU can reference in an arena: up to the last page a BO occupies. Sub-allocation is first-fit, so a mostly empty
+ * 8 MiB arena has a short extent, and the kernel pays for every page it maps and cleans on every job.
+ */
+static uint64_t
+d3d_arena_extent(const struct d3d_arena *arena)
+{
+   uint32_t pages = arena->pages;
+
+   if (arena->dedicated)
+      return (uint64_t)pages * D3D_PAGE_SIZE;
+   while (pages && !arena->page_used[pages - 1])
+      pages--;
+   return (uint64_t)MAX2(pages, 1u) * D3D_PAGE_SIZE;
 }
 
 int
@@ -553,7 +638,7 @@ pan_d3dkmt_kmod_submit(struct pan_kmod_dev *pdev, uint64_t job_chain, const uint
       maps[map_count].Flags = MALIKMT_MAP_READ | MALIKMT_MAP_WRITE | (arena->exec ? MALIKMT_MAP_EXECUTE : 0);
       maps[map_count].GpuVa = arena->va;
       maps[map_count].Offset = 0;
-      maps[map_count].Size = (uint64_t)arena->pages * D3D_PAGE_SIZE;
+      maps[map_count].Size = d3d_arena_extent(arena);
       map_count++;
    }
 
@@ -819,9 +904,15 @@ d3d_kmod_query_props(struct pan_kmod_dev_props *props, const MALIKMT_INFO *info)
    /* TODO: THREAD_TLS_ALLOC is not exposed by the miniport yet; one TLS instance per thread is the safe upper bound. */
    props->max_tls_instance_per_core = props->max_threads_per_core;
 
-   /* TODO: GPU timestamp queries need the timestamp registers and a clock rate from the miniport. */
-   props->gpu_can_query_timestamp = false;
-   props->timestamp_cycles_to_ns_factor = 1.0;
+   /*
+    * Timestamp and time-elapsed queries use a GPU WRITE_VALUE job, which needs no miniport support. They also make
+    * ARB_timer_query available, which Mesa requires for OpenGL 3.3. The buffers are CPU cached and not device coherent,
+    * so the realtime shader clock stays off.
+    */
+   props->gpu_can_query_timestamp = true;
+   props->timestamp_device_coherent = false;
+   props->timestamp_frequency = d3d_timestamp_frequency();
+   props->timestamp_cycles_to_ns_factor = 1000000000.0 / (double)props->timestamp_frequency;
    props->allowed_group_priorities_mask = PAN_KMOD_GROUP_ALLOW_PRIORITY_MEDIUM;
    props->supported_bo_flags = PAN_KMOD_BO_FLAG_EXECUTABLE | PAN_KMOD_BO_FLAG_NO_MMAP;
    props->is_io_coherent = false;
@@ -868,6 +959,7 @@ d3d_kmod_dev_create(const struct pan_kmod_allocator *allocator, MALIKMT_DEVICE *
    malikmt_info(kmt, &info);
    dev->kmt = kmt;
    dev->runtime = runtime;
+   d3d_request_timer_resolution();
    pan_kmod_dev_init(&dev->base, -1, 0, &drv_info, &d3d_kmod_ops, allocator);
    simple_mtx_init(&dev->lock, mtx_plain);
 
@@ -992,6 +1084,48 @@ pan_d3dkmt_kmod_runtime_end(struct pan_kmod_dev *pdev)
    consumed = d3d_pending_end(&dev->pending);
    simple_mtx_unlock(&dev->lock);
    return consumed;
+}
+
+/*
+ * Non-runtime mode: the next BO allocated between begin and end becomes a shared resource a compositor on another adapter can
+ * open by its global share. The blob is the resource-level data the owning D3D10 UMD reads back in OpenResource.
+ */
+bool
+pan_d3dkmt_kmod_share_begin(struct pan_kmod_dev *pdev, uint32_t width, uint32_t height, const void *blob,
+                            uint32_t blob_size)
+{
+   struct d3d_kmod_dev *dev = to_d3d_dev(pdev);
+   struct d3d_pending desc = {0};
+   bool ok;
+
+   if (dev->runtime)
+      return false;
+   desc.width = width;
+   desc.height = height;
+   simple_mtx_lock(&dev->lock);
+   bool began = d3d_pending_begin_create(&dev->pending, (void *)(uintptr_t)1, &desc);
+
+   ok = began && d3d_pending_set_blob(&dev->pending, blob, blob_size);
+   if (began && !ok)
+      d3d_pending_end(&dev->pending);
+   if (ok)
+      dev->share_thread = GetCurrentThreadId();
+   simple_mtx_unlock(&dev->lock);
+   return ok;
+}
+
+uint32_t
+pan_d3dkmt_kmod_bo_global_share(struct pan_kmod_bo *pbo)
+{
+   struct d3d_arena *arena = to_d3d_bo(pbo)->arena;
+
+   return arena->dedicated ? arena->share : 0;
+}
+
+bool
+pan_d3dkmt_kmod_adapter_luid(struct pan_kmod_dev *pdev, uint32_t *low, int32_t *high)
+{
+   return malikmt_adapter_luid(to_d3d_dev(pdev)->kmt, low, high) != 0;
 }
 
 uint32_t

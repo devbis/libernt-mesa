@@ -72,4 +72,17 @@ panfrost_d3dkmt_rebind_runtime_resources(struct pipe_screen *screen, struct pipe
 void *
 panfrost_d3dkmt_present_context(struct pipe_screen *screen);
 
+/*
+ * A single-sampled BGRA render target DWM (and any D3D11 client on this adapter) can open by its global share: the
+ * linear layout and the resource-level description match what the D3D10 UMD (malid3d.dll) writes for a shared texture,
+ * so its OpenResource accepts it. Returns NULL if the format or layout is not supported.
+ */
+struct pipe_resource *
+panfrost_d3dkmt_create_shared_texture(struct pipe_screen *screen, const struct pipe_resource *templ,
+                                      uint32_t *global_share);
+
+/* The LUID of the Mali adapter the screen renders on. */
+bool
+panfrost_d3dkmt_adapter_luid(struct pipe_screen *screen, uint32_t *low, int32_t *high);
+
 #endif
