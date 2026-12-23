@@ -1416,6 +1416,7 @@ panfrost_upload_sysvals(struct panfrost_batch *batch, void *ptr_cpu,
          uniforms[i].u[0] = batch->ctx->offset_start;
          uniforms[i].u[1] = batch->ctx->base_vertex;
          uniforms[i].u[2] = batch->ctx->base_instance;
+         uniforms[i].u[3] = batch->ctx->first_vertex;
          break;
       case PAN_SYSVAL_DRAWID:
          uniforms[i].u[0] = batch->ctx->drawid;
@@ -3434,6 +3435,7 @@ panfrost_single_draw_direct(struct panfrost_batch *batch,
       draw->count + (info->index_size ? abs(draw->index_bias) : 0);
    ctx->instance_count = info->instance_count;
    ctx->base_vertex = info->index_size ? draw->index_bias : 0;
+   ctx->first_vertex = info->index_size ? draw->index_bias : draw->start;
    ctx->base_instance = info->start_instance;
    ctx->drawid = drawid_offset;
 

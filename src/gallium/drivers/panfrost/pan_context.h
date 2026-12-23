@@ -169,6 +169,7 @@ struct panfrost_context {
    unsigned instance_count;
    unsigned offset_start;
    unsigned base_vertex;
+   unsigned first_vertex;
    unsigned base_instance;
    enum mesa_prim active_prim;
 

@@ -32,12 +32,17 @@ static bool
 lower_load_vertex_id(nir_builder *b, nir_intrinsic_instr *intr,
                      UNUSED void *data)
 {
-   if (intr->intrinsic != nir_intrinsic_load_vertex_id)
+   if (intr->intrinsic != nir_intrinsic_load_vertex_id &&
+       intr->intrinsic != nir_intrinsic_load_vertex_id_zero_base)
       return false;
 
    b->cursor = nir_before_instr(&intr->instr);
-   nir_def_replace(&intr->def, nir_iadd(b, nir_load_raw_vertex_id_pan(b),
-                                        nir_load_raw_vertex_offset_pan(b)));
+   nir_def *id = nir_iadd(b, nir_load_raw_vertex_id_pan(b),
+                          nir_load_raw_vertex_offset_pan(b));
+   /* D3D SV_VertexID excludes the start and base vertex, the raw ID also excludes the smallest index. */
+   if (intr->intrinsic == nir_intrinsic_load_vertex_id_zero_base)
+      id = nir_isub(b, id, nir_load_first_vertex(b));
+   nir_def_replace(&intr->def, id);
    return true;
 }
 

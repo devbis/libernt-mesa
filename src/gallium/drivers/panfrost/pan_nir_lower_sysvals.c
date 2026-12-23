@@ -75,6 +75,9 @@ sysval_for_intrinsic(unsigned arch, nir_intrinsic_instr *intr, unsigned *offset)
    case nir_intrinsic_load_base_instance:
       *offset = 8;
       return PAN_SYSVAL_VERTEX_INSTANCE_OFFSETS;
+   case nir_intrinsic_load_first_vertex:
+      *offset = 12;
+      return PAN_SYSVAL_VERTEX_INSTANCE_OFFSETS;
 
    case nir_intrinsic_load_draw_id:
       if (arch >= 10)
