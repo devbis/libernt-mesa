@@ -263,7 +263,7 @@ panfrost_bo_cache_put(struct panfrost_bo *bo)
 {
    struct panfrost_device *dev = bo->dev;
 
-   if (bo->flags & PAN_BO_SHARED || (dev->debug & PAN_DBG_NO_CACHE && !bo->internal))
+   if (bo->flags & (PAN_BO_SHARED | PAN_BO_SHAREABLE) || (dev->debug & PAN_DBG_NO_CACHE && !bo->internal))
       return false;
 
    /* Must be first */
