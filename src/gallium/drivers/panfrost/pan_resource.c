@@ -378,7 +378,7 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
       panfrost_translate_texture_dimension(templat->target);
    struct pan_image_layout_constraints explicit_layout = {
       .offset_B = whandle->offset,
-      .wsi_row_pitch_B = whandle->stride,
+      .wsi_row_pitch_B = templat->last_level ? 0 : whandle->stride,
       .strict = strict_import(dev, mod, templat->format),
    };
 
@@ -405,7 +405,7 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
       },
       .array_size = prsc->array_size,
       .nr_samples = MAX2(prsc->nr_samples, 1),
-      .nr_slices = 1,
+      .nr_slices = prsc->last_level + 1,
    };
 
    if (drm_is_mtk_tiled(mod) &&
@@ -417,6 +417,11 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
 
    bool valid = panfrost_resource_init_image(pscreen, rsc, &iprops,
                                              whandle->plane, &explicit_layout);
+   /* An explicit pitch takes no mipmaps: the exporter must have used ours */
+   if (valid && templat->last_level)
+      valid = mod == DRM_FORMAT_MOD_LINEAR && !whandle->offset &&
+              rsc->plane.layout.slices[0].tiled_or_linear.row_stride_B ==
+                 whandle->stride;
    if (!valid) {
       panfrost_resource_destroy(pscreen, &rsc->base);
       return NULL;
@@ -434,7 +439,8 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
    rsc->plane.base = rsc->bo->ptr.gpu;
    rsc->modifier_constant = true;
 
-   BITSET_SET(rsc->valid.data, 0);
+   for (unsigned l = 0; l <= prsc->last_level; ++l)
+      BITSET_SET(rsc->valid.data, l);
    panfrost_resource_set_damage_region(pscreen, &rsc->base, 0, NULL);
 
    if (dev->ro) {
@@ -846,6 +852,10 @@ panfrost_should_checksum(const struct panfrost_device *dev,
 
    unsigned bytes_per_pixel = MAX2(pres->base.nr_samples, 1) *
                               util_format_get_blocksize(pres->base.format);
+
+   /* The CRC of level 0 moves the other levels, and an importer has no CRC */
+   if (pres->base.bind & PIPE_BIND_SHARED && pres->base.last_level)
+      return false;
 
    return pres->base.bind & PIPE_BIND_RENDER_TARGET && panfrost_is_2d(pres) &&
           bytes_per_pixel <= bytes_per_pixel_max &&

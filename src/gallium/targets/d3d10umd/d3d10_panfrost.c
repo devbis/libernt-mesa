@@ -32,7 +32,7 @@
 #define MALI_DXGI_B8G8R8X8_UNORM 88
 #define MALI_DXGI_B8G8R8A8_UNORM_SRGB 91
 #define MALI_PITCH_ALIGN 64
-#define MALI_SHARED_VERSION 1
+#define MALI_SHARED_VERSION 2
 
 /* Resource-level private data of a shared resource: what OpenResource needs to rebuild the pipe_resource. */
 struct mali_shared_blob
@@ -46,13 +46,14 @@ struct mali_shared_blob
    uint32_t width;
    uint32_t height;
    uint32_t pitch;
+   uint32_t mip_levels;
 };
 
 static bool
 mali_shareable(const struct pipe_resource *templ)
 {
-   return templ->target == PIPE_TEXTURE_2D && templ->last_level == 0 && templ->array_size == 1 &&
-          templ->nr_samples <= 1 && !util_format_is_compressed(templ->format) &&
+   return templ->target == PIPE_TEXTURE_2D && templ->array_size == 1 && templ->nr_samples <= 1 &&
+          !util_format_is_compressed(templ->format) &&
           !util_format_is_depth_or_stencil(templ->format);
 }
 
@@ -147,6 +148,7 @@ d3d10_create_resource(struct pipe_screen *screen, const struct pipe_resource *te
       blob.width = desc->Width;
       blob.height = desc->Height;
       blob.pitch = pitch;
+      blob.mip_levels = templ->last_level + 1;
    }
    if (mali_wants_surface(templ, desc)) {
       uint32_t d3d_format;
@@ -207,7 +209,9 @@ mali_read_shared_blob(const D3D10DDIARG_OPENRESOURCE *open_resource, struct mali
       return false;
    memcpy(blob, data, sizeof(*blob));
    return blob->version == MALI_SHARED_VERSION && blob->dimension == D3D10DDIRESOURCE_TEXTURE2D && blob->width &&
-          blob->height && blob->pitch && (blob->misc_flags & D3D10_DDI_RESOURCE_MISC_SHARED);
+          blob->height && blob->pitch && blob->mip_levels &&
+          blob->mip_levels <= util_logbase2(MAX2(blob->width, blob->height)) + 1 &&
+          (blob->misc_flags & D3D10_DDI_RESOURCE_MISC_SHARED);
 }
 
 bool
@@ -226,7 +230,7 @@ d3d10_get_open_resource_desc(const D3D10DDIARG_OPENRESOURCE *open_resource, D3D1
    desc->MiscFlags = blob.misc_flags;
    desc->Format = (DXGI_FORMAT)blob.format;
    desc->SampleDesc.Count = 1;
-   desc->MipLevels = 1;
+   desc->MipLevels = blob.mip_levels;
    desc->ArraySize = 1;
    desc->Width = blob.width;
    desc->Height = blob.height;
@@ -249,7 +253,8 @@ d3d10_open_resource(struct pipe_screen *screen, const struct pipe_resource *temp
    if (allocation)
       *allocation = 0;
    if (!screen || !templ || !runtime_resource || !mali_read_shared_blob(open_resource, &blob, &bo_size) ||
-       !mali_shareable(templ) || templ->width0 != blob.width || templ->height0 != blob.height)
+       !mali_shareable(templ) || templ->width0 != blob.width || templ->height0 != blob.height ||
+       templ->last_level + 1 != blob.mip_levels)
       return NULL;
 
    open_templ = *templ;
