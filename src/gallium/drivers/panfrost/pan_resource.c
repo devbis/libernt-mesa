@@ -1167,6 +1167,8 @@ panfrost_resource_create_with_modifier(struct pipe_screen *screen,
       /* If the resource is never exported, we can make the BO private. */
       if (template->bind & PIPE_BIND_SHARED)
          flags |= PAN_BO_SHAREABLE;
+      if (template->usage == PIPE_USAGE_STAGING && dev->kmod.dev->ops->jm_submit)
+         flags |= PAN_BO_CACHED;
 
       char *res_label =
          panfrost_resource_new_label(so, so->image.props.modifier , NULL);
@@ -1333,6 +1335,7 @@ pan_alloc_staging(struct panfrost_context *ctx, struct panfrost_resource *rsc,
       tmpl.depth0 = box->depth;
    }
    tmpl.last_level = 0;
+   tmpl.usage = PIPE_USAGE_STAGING;
    tmpl.bind |= PIPE_BIND_LINEAR;
    tmpl.bind &= ~PAN_BIND_SHARED_MASK;
    tmpl.compression_rate = PIPE_COMPRESSION_FIXED_RATE_NONE;

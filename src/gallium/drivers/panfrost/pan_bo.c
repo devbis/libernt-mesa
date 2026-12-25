@@ -46,6 +46,8 @@ to_kmod_bo_flags(uint32_t flags)
       kmod_bo_flags |= PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT;
    if (flags & PAN_BO_INVISIBLE)
       kmod_bo_flags |= PAN_KMOD_BO_FLAG_NO_MMAP;
+   if (flags & PAN_BO_CACHED)
+      kmod_bo_flags |= PAN_KMOD_BO_FLAG_WB_MMAP;
 
    return kmod_bo_flags;
 }

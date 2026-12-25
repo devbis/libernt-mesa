@@ -43,6 +43,7 @@ struct d3d_arena
    uint32_t refs;
    uint8_t *page_used;
    bool exec;
+   bool cached;
    bool dedicated;
 };
 
@@ -101,7 +102,7 @@ d3d_share_window_mine(const struct d3d_kmod_dev *dev)
 }
 
 static struct d3d_arena *
-d3d_arena_create(struct d3d_kmod_dev *dev, uint64_t size, bool exec, bool dedicated, bool shared)
+d3d_arena_create(struct d3d_kmod_dev *dev, uint64_t size, bool exec, bool cached, bool dedicated, bool shared)
 {
    const struct d3d_pending *pending = &dev->pending;
    bool runtime_resource = dev->runtime && d3d_pending_wants_create(pending);
@@ -147,7 +148,8 @@ d3d_arena_create(struct d3d_kmod_dev *dev, uint64_t size, bool exec, bool dedica
    } else if (shared && !dev->runtime) {
       if (!MALIKMT_OK(malikmt_bo_create_shared(dev->kmt, (uint32_t)size, &arena->bo, &arena->share)))
          goto fail_va;
-   } else if (!MALIKMT_OK(malikmt_bo_create(dev->kmt, (uint32_t)size, &arena->bo))) {
+   } else if (!MALIKMT_OK(cached ? malikmt_bo_create(dev->kmt, (uint32_t)size, &arena->bo)
+                                 : malikmt_bo_create_uncached(dev->kmt, (uint32_t)size, &arena->bo))) {
       goto fail_va;
    }
 
@@ -158,6 +160,7 @@ d3d_arena_create(struct d3d_kmod_dev *dev, uint64_t size, bool exec, bool dedica
    }
 
    arena->exec = exec;
+   arena->cached = cached;
    arena->dedicated = dedicated;
    arena->refs = 1;
    arena->next = dev->arenas;
@@ -227,6 +230,7 @@ d3d_kmod_bo_alloc(struct pan_kmod_dev *pdev, struct pan_kmod_vm *exclusive_vm, u
 {
    struct d3d_kmod_dev *dev = to_d3d_dev(pdev);
    bool exec = !!(flags & PAN_KMOD_BO_FLAG_EXECUTABLE);
+   bool cached = !!(flags & PAN_KMOD_BO_FLAG_WB_MMAP);
    uint64_t aligned = d3d_align_up(size, D3D_PAGE_SIZE);
    uint32_t pages = (uint32_t)(aligned / D3D_PAGE_SIZE);
    struct d3d_arena *arena = NULL;
@@ -248,17 +252,18 @@ d3d_kmod_bo_alloc(struct pan_kmod_dev *pdev, struct pan_kmod_vm *exclusive_vm, u
 
    if (aligned < D3D_DEDICATED_MIN && !shareable && !pending_resource) {
       for (struct d3d_arena *it = dev->arenas; it; it = it->next) {
-         if (!it->dedicated && it->exec == exec && d3d_page_find_run(it->page_used, it->pages, it->used, pages, &first)) {
+         if (!it->dedicated && it->exec == exec && it->cached == cached &&
+             d3d_page_find_run(it->page_used, it->pages, it->used, pages, &first)) {
             arena = it;
             break;
          }
       }
       if (!arena) {
-         arena = d3d_arena_create(dev, D3D_ARENA_SIZE, exec, false, false);
+         arena = d3d_arena_create(dev, D3D_ARENA_SIZE, exec, cached, false, false);
          first = 0;
       }
    } else {
-      arena = d3d_arena_create(dev, aligned, exec, true, shareable);
+      arena = d3d_arena_create(dev, aligned, exec, cached, true, shareable);
       first = 0;
    }
 

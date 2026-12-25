@@ -38,6 +38,10 @@
  * PAN_BO_SHARED if the BO has not been exported yet */
 #define PAN_BO_SHAREABLE (1 << 5)
 
+/* The CPU reads this BO back. Only for a kmod backend that cleans the CPU
+ * caches around its jobs. */
+#define PAN_BO_CACHED (1 << 6)
+
 /* GPU access flags */
 
 /* BO is either shared (can be accessed by more than one GPU batch) or private
