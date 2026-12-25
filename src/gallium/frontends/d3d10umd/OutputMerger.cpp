@@ -703,6 +703,7 @@ translateBlend(Device *pDevice,
 static void
 CreateBlendHandles(struct pipe_context *pipe, BlendState *pBlendState, struct pipe_blend_state *state)
 {
+   state->max_rt = PIPE_MAX_COLOR_BUFS - 1;
    pBlendState->handle = pipe->create_blend_state(pipe, state);
    pBlendState->plain_handle = NULL;
    if (state->alpha_to_coverage) {
@@ -1000,6 +1001,7 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
       if (!pDevice->default_blend_state) {
          struct pipe_blend_state default_state;
          memset(&default_state, 0, sizeof default_state);
+         default_state.max_rt = PIPE_MAX_COLOR_BUFS - 1;
 
          for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; ++i) {
             default_state.rt[i].rgb_func = PIPE_BLEND_ADD;
