@@ -557,6 +557,12 @@ panfrost_create_shader_state(struct pipe_context *pctx,
                         ? tgsi_to_nir(cso->tokens, pctx->screen, false)
                         : cso->ir.nir;
 
+   if (cso->type == PIPE_SHADER_IR_TGSI &&
+       nir->info.stage == MESA_SHADER_FRAGMENT &&
+       !nir->info.fs.pixel_center_integer &&
+       !pctx->screen->caps.fs_coord_pixel_center_half_integer)
+      NIR_PASS(_, nir, nir_lower_wpos_center);
+
    struct panfrost_uncompiled_shader *so = panfrost_alloc_shader(nir);
 
    /* The driver gets ownership of the nir_shader for graphics. The NIR is
