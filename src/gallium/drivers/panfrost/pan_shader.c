@@ -496,6 +496,19 @@ panfrost_default_shader_key(struct panfrost_uncompiled_shader *so)
    return key;
 }
 
+/* TGSI has no types, and tgsi_to_nir calls every vertex input a float. Load the
+ * attributes as raw 32-bit values, so that the integer ones are not converted.
+ */
+static bool
+panfrost_untype_attribute(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_input || intr->def.bit_size != 32)
+      return false;
+
+   nir_intrinsic_set_dest_type(intr, nir_type_uint32);
+   return true;
+}
+
 static void *
 panfrost_create_shader_state(struct pipe_context *pctx,
                              const struct pipe_shader_state *cso)
@@ -569,6 +582,11 @@ panfrost_create_shader_state(struct pipe_context *pctx,
             nir_var_shader_in | nir_var_shader_out, UINT32_MAX);
    NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
             glsl_type_size, nir_lower_io_use_interpolated_input_intrinsics);
+   if (cso->type == PIPE_SHADER_IR_TGSI &&
+       nir->info.stage == MESA_SHADER_VERTEX) {
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, panfrost_untype_attribute,
+               nir_metadata_all, NULL);
+   }
    /* nir_lower_io just computes offsets based on the original deref and
     * lower_indirect_derefs ensures that the array derefs have a constant
     * index.  Constant-fold to get us actual constants in in load/store
