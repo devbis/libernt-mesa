@@ -24,6 +24,7 @@
 #define D3D_PAGE_SIZE           0x1000ull
 #define D3D_ARENA_SIZE          (8ull << 20)
 #define D3D_DEDICATED_MIN       (1ull << 20)
+#define D3D_DEAD_PAGES_MAX      (uint32_t)(D3D_ARENA_SIZE / D3D_PAGE_SIZE)
 #define D3D_VA_LOW_BASE         0x01000000ull
 #define D3D_VA_HW_LIMIT         (1ull << 39)
 #define D3D_SLOT_FRAGMENT       0u
@@ -41,6 +42,7 @@ struct d3d_arena
    uint32_t epoch;
    uint32_t share;
    uint32_t refs;
+   uint64_t last_seq;
    uint8_t *page_used;
    bool exec;
    bool cached;
@@ -56,6 +58,8 @@ struct d3d_kmod_dev
    DWORD share_thread; /* Non-runtime mode: only this thread's allocations may consume a pending share window. */
    simple_mtx_t lock;
    struct d3d_arena *arenas;
+   struct d3d_kmod_bo *dead; /* Freed BOs whose pages a queued job still uses. */
+   uint32_t dead_pages;
    struct d3d_va_set va;
    uint32_t next_handle;
    uint32_t epoch;
@@ -70,6 +74,8 @@ struct d3d_kmod_bo
    struct pan_kmod_bo base;
    struct d3d_arena *arena;
    uint32_t first_page;
+   uint64_t last_seq;
+   struct d3d_kmod_bo *next_dead;
 };
 
 static inline struct d3d_kmod_dev *
@@ -84,6 +90,13 @@ to_d3d_bo(const struct pan_kmod_bo *bo)
    return container_of(bo, struct d3d_kmod_bo, base);
 }
 
+/* The last job that uses the BO. Imports of one share are several BOs over one dedicated arena. */
+static inline uint64_t *
+d3d_bo_last_seq(struct d3d_kmod_bo *bo)
+{
+   return bo->arena->dedicated ? &bo->arena->last_seq : &bo->last_seq;
+}
+
 static void
 d3d_arena_destroy(struct d3d_kmod_dev *dev, struct d3d_arena *arena)
 {
@@ -93,7 +106,63 @@ d3d_arena_destroy(struct d3d_kmod_dev *dev, struct d3d_arena *arena)
    free(arena);
 }
 
-int pan_d3dkmt_kmod_wait_idle(struct pan_kmod_dev *pdev);
+static bool d3d_kmod_bo_wait(struct pan_kmod_bo *bo, int64_t timeout_ns, bool for_read_only_access);
+
+static void
+d3d_bo_release_pages(struct d3d_kmod_bo *bo)
+{
+   uint32_t pages = (uint32_t)(bo->base.size / D3D_PAGE_SIZE);
+
+   assert(bo->arena->used >= pages);
+   assert(bo->first_page + pages <= bo->arena->pages);
+   memset(bo->arena->page_used + bo->first_page, 0, pages);
+   bo->arena->used -= pages;
+}
+
+/* Returns the pages of the dead BOs whose last job is not newer than seq. The caller holds the lock. */
+static void
+d3d_reap_dead(struct d3d_kmod_dev *dev, uint64_t seq)
+{
+   struct d3d_kmod_bo **link = &dev->dead;
+
+   while (*link) {
+      struct d3d_kmod_bo *bo = *link;
+
+      if (bo->last_seq > seq) {
+         link = &bo->next_dead;
+         continue;
+      }
+      *link = bo->next_dead;
+      dev->dead_pages -= (uint32_t)(bo->base.size / D3D_PAGE_SIZE);
+      d3d_bo_release_pages(bo);
+      pan_kmod_dev_free(&dev->base, bo);
+   }
+}
+
+/* Leaves a freed BO to the queued jobs that use it. Waits only when such BOs hold too much memory. */
+static void
+d3d_bo_bury(struct d3d_kmod_dev *dev, struct d3d_kmod_bo *bo)
+{
+   assert(!bo->arena->dedicated);
+
+   simple_mtx_lock(&dev->lock);
+   bo->next_dead = dev->dead;
+   dev->dead = bo;
+   dev->dead_pages += (uint32_t)(bo->base.size / D3D_PAGE_SIZE);
+   d3d_reap_dead(dev, dev->retired);
+
+   while (dev->dead_pages > D3D_DEAD_PAGES_MAX) {
+      uint64_t oldest = dev->dead->last_seq;
+
+      for (struct d3d_kmod_bo *it = dev->dead; it; it = it->next_dead)
+         oldest = MIN2(oldest, it->last_seq);
+      simple_mtx_unlock(&dev->lock);
+      (void)pan_d3dkmt_kmod_wait_seq(&dev->base, oldest, INT64_MAX);
+      simple_mtx_lock(&dev->lock);
+      d3d_reap_dead(dev, oldest);
+   }
+   simple_mtx_unlock(&dev->lock);
+}
 
 static inline bool
 d3d_share_window_mine(const struct d3d_kmod_dev *dev)
@@ -244,6 +313,7 @@ d3d_kmod_bo_alloc(struct pan_kmod_dev *pdev, struct pan_kmod_vm *exclusive_vm, u
       return NULL;
 
    simple_mtx_lock(&dev->lock);
+   d3d_reap_dead(dev, dev->retired);
 
    /* No exclusive VM means the BO may be exported, which needs an allocation of its own. */
    bool shareable = !exclusive_vm;
@@ -290,26 +360,20 @@ d3d_kmod_bo_free(struct pan_kmod_bo *pbo)
    struct d3d_kmod_dev *dev = to_d3d_dev(pbo->dev);
    struct d3d_kmod_bo *bo = to_d3d_bo(pbo);
    struct d3d_arena *arena = bo->arena;
-   uint32_t pages = (uint32_t)(pbo->size / D3D_PAGE_SIZE);
 
    pan_kmod_bo_cleanup(pbo);
 
-   simple_mtx_lock(&dev->lock);
-   bool gpu_idle = dev->retired == dev->submitted;
-   simple_mtx_unlock(&dev->lock);
-   if (!gpu_idle)
-      (void)pan_d3dkmt_kmod_wait_idle(pbo->dev);
+   if (!arena->dedicated) {
+      d3d_bo_bury(dev, bo);
+      return;
+   }
+
+   (void)d3d_kmod_bo_wait(pbo, INT64_MAX, false);
 
    simple_mtx_lock(&dev->lock);
-   assert(arena->used >= pages);
-   assert(bo->first_page + pages <= arena->pages);
-   memset(arena->page_used + bo->first_page, 0, pages);
-   arena->used -= pages;
-
-   if (arena->dedicated) {
-      assert(arena->refs > 0);
-      if (--arena->refs > 0)
-         goto done;
+   d3d_bo_release_pages(bo);
+   assert(arena->refs > 0);
+   if (--arena->refs == 0) {
       for (struct d3d_arena **link = &dev->arenas; *link; link = &(*link)->next) {
          if (*link == arena) {
             *link = arena->next;
@@ -318,7 +382,6 @@ d3d_kmod_bo_free(struct pan_kmod_bo *pbo)
       }
       d3d_arena_destroy(dev, arena);
    }
-done:
    simple_mtx_unlock(&dev->lock);
 
    pan_kmod_dev_free(pbo->dev, bo);
@@ -493,18 +556,13 @@ static bool
 d3d_kmod_bo_wait(struct pan_kmod_bo *bo, int64_t timeout_ns, UNUSED bool for_read_only_access)
 {
    struct d3d_kmod_dev *dev = to_d3d_dev(bo->dev);
-   bool idle;
+   uint64_t seq;
 
    simple_mtx_lock(&dev->lock);
-   idle = dev->retired == dev->submitted;
+   seq = *d3d_bo_last_seq(to_d3d_bo(bo));
    simple_mtx_unlock(&dev->lock);
 
-   if (idle)
-      return true;
-   if (timeout_ns == 0)
-      return false;
-
-   return pan_d3dkmt_kmod_wait_idle(bo->dev) == 0;
+   return pan_d3dkmt_kmod_wait_seq(bo->dev, seq, timeout_ns) == 0;
 }
 
 static struct pan_kmod_vm *
@@ -654,6 +712,11 @@ pan_d3dkmt_kmod_submit(struct pan_kmod_dev *pdev, uint64_t job_chain, const uint
                            job_chain, maps, map_count, &dev->fences[seq % D3D_FENCE_SLOTS]);
    if (MALIKMT_OK(status)) {
       dev->submitted = seq;
+      for (uint32_t i = 0; i < bo_count; i++) {
+         struct pan_kmod_bo **slot = util_sparse_array_get(&pdev->handle_to_bo.array, bo_handles[i]);
+
+         *d3d_bo_last_seq(to_d3d_bo(*slot)) = seq;
+      }
       if (seq_out)
          *seq_out = seq;
    }
@@ -667,6 +730,8 @@ d3d_kmod_dev_destroy(struct pan_kmod_dev *pdev)
    struct d3d_kmod_dev *dev = to_d3d_dev(pdev);
 
    (void)pan_d3dkmt_kmod_wait_idle(pdev);
+   d3d_reap_dead(dev, UINT64_MAX);
+   assert(dev->dead_pages == 0);
 
    for (unsigned i = 0; i < D3D_FENCE_SLOTS; i++) {
       if (dev->fences[i].hAllocation)
