@@ -9,6 +9,7 @@
 
 #include "pan_shader.h"
 #include "nir/tgsi_to_nir.h"
+#include "util/u_dual_blend.h"
 #include "util/u_memory.h"
 #include "util/u_prim.h"
 #include "nir_builder.h"
@@ -91,6 +92,22 @@ lower_sample_mask_writes(nir_builder *b, nir_intrinsic_instr *intrin,
    return true;
 }
 
+static bool
+lower_second_source(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
+{
+   if (intrin->intrinsic != nir_intrinsic_store_output)
+      return false;
+
+   nir_io_semantics sem = nir_intrinsic_io_semantics(intrin);
+   if (sem.location != FRAG_RESULT_DATA1)
+      return false;
+
+   sem.location = FRAG_RESULT_DATA0;
+   sem.dual_source_blend_index = 1;
+   nir_intrinsic_set_io_semantics(intrin, sem);
+   return true;
+}
+
 static void
 panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
                         struct util_debug_callback *dbg,
@@ -140,6 +157,12 @@ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
       if (key->fs.nr_cbufs_for_fragcolor) {
          NIR_PASS(_, s, panfrost_nir_remove_fragcolor_stores,
                   key->fs.nr_cbufs_for_fragcolor);
+      }
+
+      if (key->fs.dual_source) {
+         NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_second_source,
+                  nir_metadata_all, NULL);
+         nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
       }
 
       if (key->fs.sprite_coord_enable) {
@@ -304,6 +327,19 @@ panfrost_build_vs_key(struct panfrost_context *ctx,
    key->noperspective_varyings = fs->noperspective_varyings;
 }
 
+bool
+panfrost_fs_uses_dual_source(
+   const struct panfrost_context *ctx,
+   const struct panfrost_uncompiled_shader *uncompiled)
+{
+   const shader_info *info = &uncompiled->nir->info;
+
+   return ctx->blend && ctx->blend->base.rt[0].blend_enable &&
+          util_blend_state_is_dual(&ctx->blend->base, 0) &&
+          (info->outputs_written & BITFIELD64_BIT(FRAG_RESULT_DATA1)) &&
+          !info->fs.color_is_dual_source;
+}
+
 static void
 panfrost_build_fs_key(struct panfrost_context *ctx,
                       struct panfrost_fs_key *key,
@@ -319,6 +355,8 @@ panfrost_build_fs_key(struct panfrost_context *ctx,
    if (uncompiled->fragcolor_lowered) {
       key->nr_cbufs_for_fragcolor = fb->nr_cbufs;
    }
+
+   key->dual_source = panfrost_fs_uses_dual_source(ctx, uncompiled);
 
    /* Point sprite lowering needed on Bifrost and newer */
    if (dev->arch >= 6 && rast && ctx->active_prim == MESA_PRIM_POINTS) {

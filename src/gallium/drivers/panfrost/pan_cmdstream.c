@@ -3367,6 +3367,15 @@ panfrost_update_active_prim(struct panfrost_context *ctx,
        (prev_prim != new_prim)) {
       panfrost_update_shader_variant(ctx, MESA_SHADER_FRAGMENT);
    }
+
+   const struct panfrost_compiled_shader *fs = ctx->prog[MESA_SHADER_FRAGMENT];
+
+   if (fs && fs->key.fs.dual_source !=
+                panfrost_fs_uses_dual_source(
+                   ctx, ctx->uncompiled[MESA_SHADER_FRAGMENT])) {
+      panfrost_update_shader_variant(ctx, MESA_SHADER_FRAGMENT);
+      ctx->dirty_shader[MESA_SHADER_FRAGMENT] |= PAN_DIRTY_STAGE_SHADER;
+   }
 }
 
 static unsigned

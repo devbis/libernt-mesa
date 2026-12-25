@@ -370,6 +370,8 @@ struct panfrost_fs_key {
 
    bool line_smooth;
 
+   bool dual_source;
+
    /* The VS varying layout determines how the FS is compiled (LD_VAR vs
     * LD_VAR_BUF and byte offsets). Include the full layout in the key so
     * the disk cache and in-memory variant cache correctly distinguish FS
@@ -533,6 +535,10 @@ void panfrost_flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
                     unsigned flags);
 
 bool panfrost_render_condition_check(struct panfrost_context *ctx);
+
+bool panfrost_fs_uses_dual_source(
+   const struct panfrost_context *ctx,
+   const struct panfrost_uncompiled_shader *uncompiled);
 
 void panfrost_update_shader_variant(struct panfrost_context *ctx,
                                     mesa_shader_stage type);
