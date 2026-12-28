@@ -36,6 +36,23 @@ struct panfrost_d3dkmt_surface
    uint32_t vidpn_source_id;
 };
 
+/* Resource-level private data of a shared texture. OpenGL and Direct3D write it, OpenResource of malid3d.dll reads it. */
+#define PANFROST_D3DKMT_SHARED_VERSION 2
+
+struct panfrost_d3dkmt_shared_blob
+{
+   uint32_t version;
+   uint32_t dimension;
+   uint32_t usage;
+   uint32_t bind_flags;
+   uint32_t misc_flags;
+   uint32_t format;
+   uint32_t width;
+   uint32_t height;
+   uint32_t pitch;
+   uint32_t mip_levels;
+};
+
 /* D3D10 user-mode driver screen; kernel access goes through the runtime callbacks. */
 struct pipe_screen *
 panfrost_d3dkmt_screen_create_umd(void *adapter, void *device, const void *callbacks);

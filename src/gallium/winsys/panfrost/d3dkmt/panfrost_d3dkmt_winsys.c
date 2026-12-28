@@ -169,20 +169,6 @@ panfrost_d3dkmt_rebind_runtime_resources(struct pipe_screen *screen, struct pipe
    return pan_d3dkmt_kmod_rebind(panfrost_d3dkmt_kmod(screen), bos, runtime_resources, count);
 }
 
-/* Same layout as struct mali_shared_blob in targets/d3d10umd/d3d10_panfrost.c: what malid3d.dll's OpenResource reads back. */
-struct panfrost_shared_blob {
-   uint32_t version;
-   uint32_t dimension;
-   uint32_t usage;
-   uint32_t bind_flags;
-   uint32_t misc_flags;
-   uint32_t format;
-   uint32_t width;
-   uint32_t height;
-   uint32_t pitch;
-};
-
-#define PAN_SHARED_BLOB_VERSION        1
 #define PAN_DDI_RESOURCE_TEXTURE2D     3
 #define PAN_DDI_BIND_SHADER_RESOURCE   0x08
 #define PAN_DDI_BIND_RENDER_TARGET     0x20
@@ -194,7 +180,7 @@ struct pipe_resource *
 panfrost_d3dkmt_create_shared_texture(struct pipe_screen *screen, const struct pipe_resource *templ,
                                       uint32_t *global_share)
 {
-   struct panfrost_shared_blob blob = {0};
+   struct panfrost_d3dkmt_shared_blob blob = {0};
    struct pipe_resource layout;
    struct pipe_resource *resource;
    struct pan_kmod_dev *kmod;
@@ -211,7 +197,7 @@ panfrost_d3dkmt_create_shared_texture(struct pipe_screen *screen, const struct p
 
    kmod = panfrost_d3dkmt_kmod(screen);
    pitch = align(templ->width0 * 4, PAN_SHARED_PITCH_ALIGN);
-   blob.version = PAN_SHARED_BLOB_VERSION;
+   blob.version = PANFROST_D3DKMT_SHARED_VERSION;
    blob.dimension = PAN_DDI_RESOURCE_TEXTURE2D;
    blob.bind_flags = PAN_DDI_BIND_SHADER_RESOURCE | PAN_DDI_BIND_RENDER_TARGET;
    blob.misc_flags = PAN_DDI_RESOURCE_MISC_SHARED;
@@ -219,6 +205,7 @@ panfrost_d3dkmt_create_shared_texture(struct pipe_screen *screen, const struct p
    blob.width = templ->width0;
    blob.height = templ->height0;
    blob.pitch = pitch;
+   blob.mip_levels = 1;
    if (!pan_d3dkmt_kmod_share_begin(kmod, templ->width0, templ->height0, &blob, sizeof(blob)))
       return NULL;
 

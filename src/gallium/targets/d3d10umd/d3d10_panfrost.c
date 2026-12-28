@@ -32,22 +32,6 @@
 #define MALI_DXGI_B8G8R8X8_UNORM 88
 #define MALI_DXGI_B8G8R8A8_UNORM_SRGB 91
 #define MALI_PITCH_ALIGN 64
-#define MALI_SHARED_VERSION 2
-
-/* Resource-level private data of a shared resource: what OpenResource needs to rebuild the pipe_resource. */
-struct mali_shared_blob
-{
-   uint32_t version;
-   uint32_t dimension;
-   uint32_t usage;
-   uint32_t bind_flags;
-   uint32_t misc_flags;
-   uint32_t format;
-   uint32_t width;
-   uint32_t height;
-   uint32_t pitch;
-   uint32_t mip_levels;
-};
 
 static bool
 mali_shareable(const struct pipe_resource *templ)
@@ -122,7 +106,7 @@ d3d10_create_resource(struct pipe_screen *screen, const struct pipe_resource *te
    struct panfrost_d3dkmt_surface *surface_arg = NULL;
    struct pipe_resource linear_templ;
    struct pipe_resource *resource;
-   struct mali_shared_blob blob;
+   struct panfrost_d3dkmt_shared_blob blob;
    bool shared = !!(desc->MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED);
    uint32_t pitch = 0;
    bool consumed;
@@ -139,7 +123,7 @@ d3d10_create_resource(struct pipe_screen *screen, const struct pipe_resource *te
       linear_templ.bind |= PIPE_BIND_LINEAR | PIPE_BIND_SHARED;
       pitch = align(templ->width0 * util_format_get_blocksize(templ->format), MALI_PITCH_ALIGN);
       memset(&blob, 0, sizeof(blob));
-      blob.version = MALI_SHARED_VERSION;
+      blob.version = PANFROST_D3DKMT_SHARED_VERSION;
       blob.dimension = desc->ResourceDimension;
       blob.usage = desc->Usage;
       blob.bind_flags = desc->BindFlags;
@@ -196,7 +180,7 @@ d3d10_create_resource(struct pipe_screen *screen, const struct pipe_resource *te
 }
 
 static bool
-mali_read_shared_blob(const D3D10DDIARG_OPENRESOURCE *open_resource, struct mali_shared_blob *blob, uint32_t *bo_size)
+mali_read_shared_blob(const D3D10DDIARG_OPENRESOURCE *open_resource, struct panfrost_d3dkmt_shared_blob *blob, uint32_t *bo_size)
 {
    const void *data;
    uint32_t data_size;
@@ -208,7 +192,7 @@ mali_read_shared_blob(const D3D10DDIARG_OPENRESOURCE *open_resource, struct mali
        data_size != sizeof(*blob))
       return false;
    memcpy(blob, data, sizeof(*blob));
-   return blob->version == MALI_SHARED_VERSION && blob->dimension == D3D10DDIRESOURCE_TEXTURE2D && blob->width &&
+   return blob->version == PANFROST_D3DKMT_SHARED_VERSION && blob->dimension == D3D10DDIRESOURCE_TEXTURE2D && blob->width &&
           blob->height && blob->pitch && blob->mip_levels &&
           blob->mip_levels <= util_logbase2(MAX2(blob->width, blob->height)) + 1 &&
           (blob->misc_flags & D3D10_DDI_RESOURCE_MISC_SHARED);
@@ -217,7 +201,7 @@ mali_read_shared_blob(const D3D10DDIARG_OPENRESOURCE *open_resource, struct mali
 bool
 d3d10_get_open_resource_desc(const D3D10DDIARG_OPENRESOURCE *open_resource, D3D10GalliumResourceDesc *desc)
 {
-   struct mali_shared_blob blob;
+   struct panfrost_d3dkmt_shared_blob blob;
    uint32_t bo_size;
 
    if (!desc || !mali_read_shared_blob(open_resource, &blob, &bo_size))
@@ -243,7 +227,7 @@ d3d10_open_resource(struct pipe_screen *screen, const struct pipe_resource *temp
                     const D3D10DDIARG_OPENRESOURCE *open_resource, void *runtime_resource,
                     D3DKMT_HANDLE *allocation)
 {
-   struct mali_shared_blob blob;
+   struct panfrost_d3dkmt_shared_blob blob;
    struct winsys_handle whandle;
    struct pipe_resource open_templ;
    struct pipe_resource *resource;
