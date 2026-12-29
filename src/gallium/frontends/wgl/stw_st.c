@@ -156,7 +156,9 @@ stw_st_shared_eligible(const struct stw_st_framebuffer *stwfb)
        !stw_dev->callbacks.pfnPresentBuffers ||
        (winsys->can_compose && !winsys->can_compose()) ||
        stwfb->fb->winsys_framebuffer || !stwfb->fb->hWnd ||
-       !(stwfb->pfd_flags & PFD_DOUBLEBUFFER) ||
+       (!(stwfb->pfd_flags & PFD_DOUBLEBUFFER) &&
+        ((stwfb->pfd_flags & PFD_SUPPORT_GDI) ||
+         stwfb->fb->owner == STW_FRAMEBUFFER_PBUFFER)) ||
        (stwfb->stvis.color_format != PIPE_FORMAT_B8G8R8A8_UNORM &&
         stwfb->stvis.color_format != PIPE_FORMAT_B8G8R8X8_UNORM))
       return false;
