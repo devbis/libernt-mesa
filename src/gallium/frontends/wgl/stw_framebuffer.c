@@ -861,6 +861,8 @@ stw_framebuffer_present_locked(HDC hdc,
    }
    else if (stw_dev->callbacks.pfnPresentBuffers &&
             stw_dev->stw_winsys->compose &&
+            /* A layer would cover what GDI draws into the window. */
+            !(fb->pfi->pfd.dwFlags & PFD_SUPPORT_GDI) &&
             (!stw_dev->stw_winsys->can_compose ||
              stw_dev->stw_winsys->can_compose())) {
       PRESENTBUFFERSCB data;
