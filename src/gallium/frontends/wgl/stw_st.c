@@ -457,10 +457,12 @@ stw_st_framebuffer_validate_locked(struct st_context *st,
             else {
                struct pipe_resource *shared = NULL;
 
-               if (stwfb->shared_enabled && i == ST_ATTACHMENT_BACK_LEFT)
+               if (stwfb->shared_enabled &&
+                   (i == ST_ATTACHMENT_FRONT_LEFT ||
+                    i == ST_ATTACHMENT_BACK_LEFT))
                   shared = stw_st_shared_acquire(
                      stwfb, &templ, stwfb->textures[ST_ATTACHMENT_FRONT_LEFT],
-                     NULL);
+                     stwfb->textures[ST_ATTACHMENT_BACK_LEFT]);
                if (shared)
                   pipe_resource_reference(&stwfb->textures[i], shared);
                else
